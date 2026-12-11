@@ -1,0 +1,409 @@
+"""Run the pipeline for one job folder.
+
+    python -m h2r.pipeline.run runs/<id> [--from STAGE] [--only STAGE]
+
+Job folder:
+  config.json            settings from the GUI
+  input/<video>          source video
+  work/                  intermediate files (hands.npz, masks.npz, clean.mp4, retarget.npz, ...)
+  output/                robot.mp4 (result), preview_*.mp4, episode.npz (state/action), summary.json
+  status.json, log.txt   progress for the GUI
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+STAGES = ["ingest", "hands", "mask", "inpaint", "camera", "retarget", "render"]
+LABELS = {"ingest": "영상 읽기", "hands": "손 21점 검출", "mask": "손·팔 마스크", "inpaint": "손 지우기",
+          "camera": "카메라 움직임",
+          "retarget": "로봇 동작 계산 (IK)", "render": "로봇 합성"}
+
+DEFAULTS = {
+    "fps": 30, "max_side": 640, "start": 0.0, "end": None, "mirrored": False, "min_conf": 0.3, "enhance": True,
+    "hfov": 70.0, "fx": None, "camera_preset": "front", "camera_pos": None, "camera_yaw": None,
+    "camera_pitch": None, "auto_place": True, "mask_dilate": 8, "mask_scale": 1.0,
+    "max_gap_s": 0.5, "smooth_s": 0.25, "robot": "rby1_dg5f", "task": "",
+    # GPU stages; "auto" = use the GPU method when its packages, weights and a CUDA GPU are present, else the CPU one
+    "mask_method": "auto",      # auto | sam2 | keypoints
+    "sam2_size": "base_plus",   # tiny | small | base_plus | large
+    "inpaint": "auto",          # auto | vace | plate
+    "vace_steps": 25, "vace_prompt": "",
+    "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
+}
+
+
+def _cuda():
+    try:
+        import torch
+
+        return torch.cuda.is_available()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def choose(job, key, gpu_name, cpu_name, available, applies=True):
+    """Resolve an auto / GPU / CPU option. auto uses the GPU method only with a CUDA GPU and falls back otherwise;
+    an explicit GPU choice that cannot run is an error (an explicit choice without CUDA runs on the CPU, slowly)."""
+    want = job.cfg[key]
+    if want == cpu_name or (want == "auto" and not applies):
+        return cpu_name
+    ok, why = available()
+    if ok and want == "auto" and not _cuda():
+        ok, why = False, "CUDA GPU 없음"
+    if ok:
+        if not _cuda():
+            job.log(f"{gpu_name}: CUDA GPU가 없어 CPU로 실행합니다 (느림).")
+        return gpu_name
+    if want == gpu_name:
+        raise RuntimeError(f"{gpu_name}를 쓸 수 없습니다: {why}")
+    job.log(f"{gpu_name} 대신 {cpu_name} 사용 ({why})")
+    return cpu_name
+    ok, why = available()
+    if ok and (gpu_name != "vace" and gpu_name != "da3" and gpu_name != "sam2" or True):
+        if want in ("auto", gpu_name):
+            if gpu_name != "vace" and not _cuda():
+                job.log(f"{gpu_name}: CUDA GPU가 없어 CPU로 실행합니다 (느림).")
+            return gpu_name
+    if want == gpu_name:
+        raise RuntimeError(f"{gpu_name}를 쓸 수 없습니다: {why}")
+    job.log(f"{gpu_name} 대신 {cpu_name} 사용 ({why})")
+    return cpu_name
+
+
+class Job:
+    def __init__(self, d):
+        self.d = Path(d)
+        self.work = self.d / "work"
+        self.out = self.d / "output"
+        self.work.mkdir(parents=True, exist_ok=True)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.cfg = dict(DEFAULTS, **json.loads((self.d / "config.json").read_text()))
+        self.status = {"state": "running", "stage": None, "progress": 0.0, "done": [], "error": None,
+                       "started": time.strftime("%Y-%m-%d %H:%M:%S"), "pid": None}
+        old = self.d / "status.json"
+        if old.is_file():
+            try:
+                self.status["done"] = json.loads(old.read_text()).get("done", [])
+            except ValueError:
+                pass
+
+    def log(self, msg):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        print(line, flush=True)
+        with open(self.d / "log.txt", "a") as f:
+            f.write(line + "\n")
+
+    def save_status(self, **kw):
+        self.status.update(kw)
+        tmp = self.d / "status.json.tmp"
+        tmp.write_text(json.dumps(self.status, ensure_ascii=False))
+        tmp.replace(self.d / "status.json")
+
+    def progress(self, x):
+        self.save_status(progress=round(float(x), 3))
+
+    def video(self):
+        vids = sorted((self.d / "input").iterdir())
+        if not vids:
+            raise FileNotFoundError("input/ 폴더에 영상이 없습니다.")
+        return vids[0]
+
+    def meta(self):
+        return json.loads((self.work / "meta.json").read_text())
+
+    def frames(self):
+        from .video import read_frames
+
+        c = self.cfg
+        f, _ = read_frames(self.video(), fps=c["fps"], max_side=c["max_side"], start=c["start"] or 0.0, end=c["end"])
+        return f
+
+
+# ---------------------------------------------------------------- stages
+def st_ingest(job):
+    from .geometry import camera_K
+    from .video import probe, read_frames
+
+    c = job.cfg
+    info = probe(job.video())
+    job.log(f"입력: {job.video().name} {info['width']}x{info['height']} {info['fps']:.2f}fps {info['duration']:.1f}s "
+            f"({info['codec']})")
+    frames, fps = read_frames(job.video(), fps=c["fps"], max_side=c["max_side"], start=c["start"] or 0.0, end=c["end"])
+    if not frames:
+        raise ValueError("영상에서 프레임을 읽지 못했습니다.")
+    h, w = frames[0].shape[:2]
+    K = camera_K(w, h, hfov_deg=c["hfov"], fx=(c["fx"] * w / info["width"]) if c["fx"] else None)
+    meta = {"n": len(frames), "fps": fps, "width": w, "height": h, "K": K.tolist(), "source": info}
+    (job.work / "meta.json").write_text(json.dumps(meta, indent=1))
+    job.log(f"프레임 {len(frames)}장, {w}x{h}, {fps:g}fps, fx={K[0, 0]:.0f}px")
+
+
+def st_hands(job):
+    from . import hands as H
+    from .video import write_video
+
+    m = job.meta()
+    frames = job.frames()
+    hs = H.detect(frames, m["fps"], mirrored=job.cfg["mirrored"], min_conf=job.cfg["min_conf"],
+                  enhance_contrast=job.cfg["enhance"], progress=job.progress)
+    H.save(job.work / "hands.npz", hs)
+    for s in ("right", "left"):
+        job.log(f"{'오른손' if s == 'right' else '왼손'}: {int(hs[s]['valid'].sum())}/{m['n']} 프레임에서 검출")
+    write_video(job.out / "preview_hands.mp4", [H.draw(f, hs, i) for i, f in enumerate(frames)], m["fps"])
+
+
+def st_mask(job):
+    from . import hands as H
+    from . import mask as M
+    from .video import write_video
+
+    m = job.meta()
+    frames = job.frames()
+    hs = H.load(job.work / "hands.npz")
+    from ..gpu import sam2_mask
+
+    size = job.cfg["sam2_size"]
+    method = choose(job, "mask_method", "sam2", "keypoints", lambda: sam2_mask.available(size))
+    if method == "sam2":
+        from scipy.ndimage import binary_dilation
+
+        seg = sam2_mask.segment(frames, hs, size=size, progress=lambda x: job.progress(0.8 * x), log=job.log)
+        # keep a thin keypoint mask too, so fingers that SAM2 misses are still removed
+        thin = M.make_masks(frames, hs, dilate_px=2, scale=job.cfg["mask_scale"])
+        d = max(1, int(job.cfg["mask_dilate"]) // 2)
+        masks = [binary_dilation(a, iterations=d) | b for a, b in zip(seg, thin)]
+        job.progress(1.0)
+    else:
+        masks = M.make_masks(frames, hs, dilate_px=job.cfg["mask_dilate"], scale=job.cfg["mask_scale"],
+                             progress=job.progress)
+    job.log(f"마스크 방식: {method}")
+    np.savez_compressed(job.work / "masks.npz", bits=np.packbits(np.stack(masks), axis=-1),
+                        shape=np.array(masks[0].shape))
+    write_video(job.out / "preview_mask.mp4", [M.overlay(f, k) for f, k in zip(frames, masks)], m["fps"])
+    job.log(f"마스크 평균 면적 {np.mean([k.mean() for k in masks]) * 100:.1f}%")
+
+
+def load_masks(job):
+    z = np.load(job.work / "masks.npz")
+    w = int(z["shape"][1])
+    return list(np.unpackbits(z["bits"], axis=-1)[..., :w].astype(bool))
+
+
+def st_inpaint(job):
+    from PIL import Image
+
+    from . import inpaint as I
+    from .video import write_video
+
+    m = job.meta()
+    frames = job.frames()
+    masks = load_masks(job)
+    from ..gpu import vace_inpaint
+
+    method = choose(job, "inpaint", "vace", "plate", vace_inpaint.available)
+    job.log(f"손 지우기 방식: {method}")
+    if method == "vace":
+        clean = vace_inpaint.inpaint(frames, masks, prompt=job.cfg["vace_prompt"] or vace_inpaint.PROMPT,
+                                     steps=int(job.cfg["vace_steps"]), progress=job.progress, log=job.log)
+    else:
+        if job.cfg["camera_preset"] == "head":
+            job.log("주의: 머리 착용 카메라는 화면이 움직여서 plate 방식의 품질이 떨어집니다 (GPU의 VACE 권장).")
+        plate, hole = I.background_plate(frames, masks)
+        Image.fromarray(plate).save(job.work / "plate.png")
+        if hole.any():
+            job.log(f"모든 프레임에서 가려진 영역 {hole.mean() * 100:.1f}%는 주변 색으로 채웠습니다.")
+        clean = I.fill_with_plate(frames, masks, plate, progress=job.progress)
+    write_video(job.work / "clean.mp4", clean, m["fps"], crf=18)
+    write_video(job.out / "preview_clean.mp4", clean, m["fps"])
+
+
+HAND_KP = [0, 5, 9, 13, 17]
+
+
+def st_camera(job):
+    """Per-frame camera motion: identity for a fixed camera, DA3-BASE poses for a moving (head) camera."""
+    from ..gpu import da3_camera
+    from . import camera as C
+    from . import hands as H
+    from .geometry import lift_hand
+
+    c, m = job.cfg, job.meta()
+    n = m["n"]
+    K = np.array(m["K"])
+    method = choose(job, "camera_method", "da3", "fixed", da3_camera.available, applies=c["camera_preset"] == "head")
+    if method == "fixed":
+        job.log("카메라 고정으로 가정합니다.")
+        np.savez_compressed(job.work / "camera.npz", traj=C.fixed_trajectory(n), K=K, method="fixed")
+        return
+    frames = job.frames()
+    hs = H.load(job.work / "hands.npz")
+    # hand points + their metric depth (from the average hand size) fix DA3's unknown scale
+    px = np.full((n, 2 * len(HAND_KP), 2), np.nan)
+    zm = np.full((n, 2 * len(HAND_KP)), np.nan)
+    for j, s in enumerate(("right", "left")):
+        h = hs[s]
+        for i in np.nonzero(h["valid"])[0]:
+            P = lift_hand(h["px"][i], h["world"][i], K)
+            sl = slice(j * len(HAND_KP), (j + 1) * len(HAND_KP))
+            px[i, sl] = h["px"][i][HAND_KP]
+            zm[i, sl] = P[HAND_KP, 2]
+    r = da3_camera.estimate(frames, px, zm, progress=job.progress, log=job.log)
+    # the hand depths above used the guessed focal length; correct them with DA3's estimate (depth ~ fx).
+    # A focal length the user typed wins, and an implausible DA3 estimate (over 3x off the guess) is ignored.
+    r_fx = r["K"][0, 0] / K[0, 0]
+    K_use = r["K"]
+    if c["fx"]:
+        job.log(f"입력한 fx {K[0, 0]:.0f}px를 씁니다 (DA3 추정 {r['K'][0, 0]:.0f}px).")
+        r_fx, K_use = 1.0, K
+    elif not 1 / 3 < r_fx < 3:
+        job.log(f"!! DA3 초점거리 {r['K'][0, 0]:.0f}px가 화각 기준 {K[0, 0]:.0f}px와 너무 달라 쓰지 않습니다.")
+        r_fx, K_use = 1.0, K
+    traj = r["traj"].copy()
+    traj[:, :3, 3] *= r_fx
+    step = np.linalg.norm(np.diff(traj[:, :3, 3], axis=0), axis=1)
+    ang = [np.degrees(np.arccos(np.clip((np.trace(traj[i, :3, :3]) - 1) / 2, -1, 1))) for i in range(n)]
+    job.log(f"DA3: fx {K_use[0, 0]:.0f}px, 카메라 이동 합계 {step.sum():.2f} m, 최대 회전 {max(ang):.0f}°")
+    np.savez_compressed(job.work / "camera.npz", traj=traj, K=K_use, method="da3", key_idx=r["key_idx"])
+
+
+def load_camera(job, n, K):
+    from . import camera as C
+
+    f = job.work / "camera.npz"
+    if not f.is_file():
+        return C.fixed_trajectory(n), K
+    z = np.load(f)
+    return z["traj"][:n], z["K"]
+
+
+def st_retarget(job):
+    from . import camera as C
+    from . import hands as H
+    from .geometry import fill_gaps, lift_hand, smooth
+    from .retarget import refine_camera, solve_sequence, world_points
+    from .robot import RobotModel, load_spec
+
+    c, m = job.cfg, job.meta()
+    n, fps = m["n"], m["fps"]
+    traj, K = load_camera(job, n, np.array(m["K"]))
+    hs = H.load(job.work / "hands.npz")
+    rm = RobotModel(load_spec(c["robot"]), m["width"], m["height"])
+    P_cam, valid = {}, {}
+    for s in ("right", "left"):
+        h = hs[s]
+        P = np.zeros((n, 21, 3))
+        for i in range(n):
+            if h["valid"][i]:
+                P[i] = lift_hand(h["px"][i], h["world"][i], K)
+        flat = P.reshape(n, -1)
+        flat, v = fill_gaps(h["valid"], flat, int(round(c["max_gap_s"] * fps)))
+        win = int(round(c["smooth_s"] * fps)) | 1
+        flat = smooth(flat, v, win)
+        P_cam[s], valid[s] = flat.reshape(n, 21, 3), v
+        if v.any():
+            z = P_cam[s][v, 0, 2]
+            job.log(f"{s}: 손목 거리 {np.median(z):.2f} m (범위 {z.min():.2f}~{z.max():.2f})")
+    T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=c["camera_pitch"])
+    if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
+        pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
+        T0 = C.center_on_hands(T0, pts)
+    if c["auto_place"]:
+        search = (0.06, 0.06, 0.06) if c["camera_preset"] == "head" else (0.15, 0.15, 0.15)
+        T0, cost = refine_camera(rm, T0, P_cam, valid, traj, search=search, progress=lambda x: job.progress(0.3 * x))
+        job.log(f"카메라 위치 자동 보정: {np.round(T0[:3, 3], 3).tolist()} (팔 오차 {cost * 1000:.0f} mm)")
+    Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
+    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x))
+    for s, e in res["err"].items():
+        if valid[s].any():
+            job.log(f"{s}: 손목 위치 오차 평균 {np.nanmean(e['pos']) * 1000:.0f} mm, 방향 {np.degrees(np.nanmean(e['rot'])):.0f}°, "
+                    f"손끝 {np.nanmean(e['tip']) * 1000:.0f} mm")
+    np.savez_compressed(job.work / "retarget.npz", q=res["q"], names=np.array(res["names"]), T0=T0, traj=traj, K=K,
+                        **{f"err_{s}_{k}": v for s, e in res["err"].items() for k, v in e.items()},
+                        **{f"valid_{s}": v for s, v in valid.items()})
+
+
+def st_render(job):
+    from .render import Compositor
+    from .robot import RobotModel, load_spec
+    from .video import read_frames, write_video
+
+    c, m = job.cfg, job.meta()
+    z = np.load(job.work / "retarget.npz")
+    names = [str(x) for x in z["names"]]
+    rm = RobotModel(load_spec(c["robot"]), m["width"], m["height"])
+    clean, _ = read_frames(job.work / "clean.mp4", fps=None, max_side=0)
+    clean = clean[:m["n"]]
+    hide = ["link_head_0", "link_head_1", "link_head_2", "link_torso_5"] if c["camera_preset"] == "head" else []
+    comp = Compositor(rm, m["width"], m["height"], hide=hide)
+    out = []
+    for i, bg in enumerate(clean):
+        rgb, mask = comp.render(z["q"][i], names, z["T0"] @ z["traj"][i], z["K"])
+        out.append(comp.composite(bg, rgb, mask))
+        if i % 10 == 0 or i == len(clean) - 1:
+            job.progress((i + 1) / len(clean))
+    comp.close()
+    codec = write_video(job.out / "robot.mp4", out, m["fps"])
+    q = z["q"][: len(out)]
+    action = np.vstack([q[1:], q[-1:]])  # absolute joint targets: the next frame's state
+    np.savez_compressed(job.out / "episode.npz", state=q.astype(np.float32), action=action.astype(np.float32),
+                        names=np.array(names), fps=m["fps"])
+    summary = {"frames": len(out), "fps": m["fps"], "size": [m["width"], m["height"]], "codec": codec,
+               "robot": c["robot"], "task": c["task"], "state_names": names,
+               "camera_T_world": np.asarray(z["T0"]).round(4).tolist(), "K": np.asarray(z["K"]).round(2).tolist()}
+    for s in ("right", "left"):
+        if f"err_{s}_pos" in z and np.isfinite(z[f"err_{s}_pos"]).any():
+            summary[f"{s}_wrist_err_mm"] = round(float(np.nanmean(z[f"err_{s}_pos"]) * 1000), 1)
+            summary[f"{s}_tip_err_mm"] = round(float(np.nanmean(z[f"err_{s}_tip"]) * 1000), 1)
+    (job.out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+    job.log(f"결과: output/robot.mp4 ({len(out)} 프레임, {codec})")
+
+
+FUNCS = {"ingest": st_ingest, "hands": st_hands, "mask": st_mask, "inpaint": st_inpaint, "camera": st_camera,
+         "retarget": st_retarget,
+         "render": st_render}
+
+
+def run(job_dir, start=None, only=None):
+    job = Job(job_dir)
+    import os
+
+    job.save_status(pid=os.getpid())
+    stages = [only] if only else STAGES[STAGES.index(start):] if start else STAGES
+    done = [s for s in job.status["done"] if s not in stages]
+    try:
+        for s in stages:
+            job.save_status(stage=s, progress=0.0, done=done)
+            job.log(f"▶ {LABELS[s]}")
+            t = time.time()
+            FUNCS[s](job)
+            done.append(s)
+            job.save_status(done=done, progress=1.0)
+            job.log(f"✓ {LABELS[s]} ({time.time() - t:.1f}s)")
+        job.save_status(state="done", stage=None, finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+        return 0
+    except Exception as exc:  # noqa: BLE001 - reported to the GUI
+        job.log("✗ " + "".join(traceback.format_exception_only(type(exc), exc)).strip())
+        with open(job.d / "log.txt", "a") as f:
+            f.write(traceback.format_exc())
+        job.save_status(state="failed", error=f"{type(exc).__name__}: {exc}")
+        return 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("job")
+    ap.add_argument("--from", dest="start", choices=STAGES)
+    ap.add_argument("--only", choices=STAGES)
+    a = ap.parse_args(argv)
+    return run(a.job, a.start, a.only)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

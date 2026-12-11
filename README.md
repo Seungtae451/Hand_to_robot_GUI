@@ -1,2 +1,87 @@
-# Hand_to_robot_GUI
-사람 손 데이터를 로봇으로 변환
+# Hand to Robot GUI
+
+내 손으로 물건을 다루는 영상을 넣으면, 손을 지우고 그 자리에 **RB-Y1 + Tesollo DG-5F-M** 로봇이 같은 동작을 하는 영상을 만들고,
+로봇 관절값(상태·액션)을 **LeRobot v3.0 데이터셋**으로 저장하는 로컬 브라우저 GUI입니다 (`http://127.0.0.1:7890/`).
+화면 구성과 실행 방식은 [Real_to_sim](https://github.com/Seungtae451/Real_to_sim) GUI와 같습니다.
+
+![GUI](docs/screen.png)
+
+## 설치와 실행 (Linux x86_64)
+
+```bash
+git clone https://github.com/Seungtae451/Hand_to_robot_GUI.git && cd Hand_to_robot_GUI
+bash scripts/setup.sh        # .venv, 패키지, MediaPipe 손 모델, 로봇 모델 변환
+bash scripts/run_gui.sh      # http://127.0.0.1:7890/
+```
+
+- GPU 없이 CPU만으로 돌아갑니다. 6초(183프레임) 영상 하나에 약 1분 걸립니다.
+- NVIDIA GPU가 있으면 아래 **GPU 단계**를 추가로 설치합니다.
+- 화면 없는 서버에서는 `bash scripts/run_gui.sh --no-browser`로 띄우고 `ssh -L 7890:127.0.0.1:7890 <서버>`로 접속합니다.
+- 렌더링은 MuJoCo의 EGL을 씁니다. NVIDIA 드라이버가 있으면 따로 할 일이 없고, 없으면 `sudo apt-get install -y libegl1 libgles2`.
+
+## GPU 단계 (선택: SAM2 마스크, VACE 손 지우기, DA3 카메라 움직임)
+
+```bash
+PYTHON=python3.12 bash scripts/setup.sh     # 처음 설치라면 (GPU 단계는 Python 3.10~3.12 필요)
+bash scripts/setup_gpu.sh                   # torch, SAM2, Depth Anything 3, Wan2.1 + 가중치 (약 21 GB)
+.venv/bin/python scripts/gpu_selfcheck.py   # 이 PC에서 세 모델이 도는지 확인 → selfcheck_report.txt
+.venv/bin/python scripts/gpu_selfcheck.py --video 내영상.mp4   # 내 영상으로 전체 파이프라인까지
+```
+
+- 설치가 끝나면 GUI가 GPU 방식을 **자동으로** 씁니다 (고급 설정 → 손 마스크 / 손 지우기 / 카메라 움직임에서 바꿀 수 있음).
+  GPU나 가중치가 없으면 CPU 방식으로 바뀌고 로그에 이유가 남습니다.
+- 기본 torch(PyPI)는 CUDA 13용이라 NVIDIA 드라이버 580 이상이 필요합니다. 드라이버가 더 낮으면
+  `TORCH_INDEX=https://download.pytorch.org/whl/cu126 bash scripts/setup_gpu.sh`.
+- 가중치 받기가 막힌 망이면 `HF_ENDPOINT=<미러>`를 쓰거나, 다른 PC에서 받아 `models/`에 같은 이름으로 넣습니다:
+  `models/sam2/sam2.1_hiera_base_plus.pt`, `models/DA3-BASE/{config.json,model.safetensors}`,
+  `models/Wan2.1-VACE-1.3B/{config.json,diffusion_pytorch_model.safetensors,models_t5_umt5-xxl-enc-bf16.pth,Wan2.1_VAE.pth,google/}`.
+- VACE 메모리: GPU 메모리가 30 GB 미만이면 T5 문장 인코더를 CPU에 둡니다 (RAM 24 GB 이상 권장).
+  Turing 세대(Quadro RTX 6000)는 bf16 연산이 느려 Ada 세대(RTX 6000 Ada)보다 몇 배 오래 걸립니다.
+
+| 단계 | GPU 방식 | 하는 일 |
+|---|---|---|
+| 손·팔 마스크 | SAM2.1 base_plus | 21점을 프롬프트로 손·팔을 영상 전체에서 분할, 얇은 키포인트 마스크와 합침 |
+| 손 지우기 | VACE + Wan2.1-VACE-1.3B | 81프레임 구간(겹침 8프레임)으로 영상 인페인팅, 마스크 영역만 원본에 붙임. 움직이는 카메라도 됨 |
+| 카메라 움직임 | Depth Anything 3 BASE | 머리 착용 카메라의 프레임별 위치·방향과 초점거리 추정, 손 크기로 미터 스케일 맞춤 |
+
+## 사용법
+
+1. 가운데에 손 영상을 끌어 놓고, 카메라 방식을 고릅니다.
+   - **책상 맞은편 고정 카메라**: 카메라가 사람 정면에서 사람을 보고 있는 영상
+   - **머리 착용 카메라 (1인칭)**: 머리나 이마에 단 카메라
+   - **어깨 너머 고정 카메라**: 사람 뒤쪽 위에서 내려다보는 영상
+2. 카메라 화각(모르면 일반 웹캠 70°, 광각 액션캠 90~110°)과 할 일 문장을 넣고 시작합니다.
+3. 오른쪽에서 단계별 진행을 보고, 가운데 탭에서 손 검출·마스크·손 지운 배경·로봇 합성 영상을 확인합니다.
+   설정을 바꿔 특정 단계부터 다시 돌릴 수 있습니다 (`여기부터`).
+4. 결과가 나온 작업들을 오른쪽에서 골라 **LeRobot 데이터셋**으로 묶습니다 → `datasets/<이름>/`.
+
+## 처리 단계
+
+| 단계 | 하는 일 | 사용하는 것 |
+|---|---|---|
+| 영상 읽기 | fps·해상도 맞춤 | PyAV (FFmpeg) |
+| 손 21점 검출 | 양손 21점 2D + 미터 단위 3D, 왼손·오른손 추적 유지, 어두운 영상 자동 밝기 보정 | MediaPipe Hand Landmarker |
+| 손·팔 마스크 | 21점으로 손가락·손바닥·팔뚝 영역 (GPU: SAM2) | 자체 구현 / SAM2.1 |
+| 손 지우기 | 고정 카메라: 화소별 시간 중앙값 배경으로 채움 (GPU: VACE 영상 인페인팅) | 자체 구현 / Wan2.1-VACE-1.3B |
+| 카메라 움직임 | 고정 카메라는 고정, 머리 착용 카메라는 프레임별 포즈 (GPU) | Depth Anything 3 BASE |
+| 로봇 동작 계산 | 손을 카메라 좌표 3D로 복원 → 로봇 기준 좌표 → 로봇 위치 자동 보정 → 팔 7축 IK(손목 위치·손 방향) + 손가락 20축 리타게팅(관절·손끝 위치) | MuJoCo 자코비안 + 감쇠 최소제곱 (자체 구현) |
+| 로봇 합성 | 같은 카메라 내부·외부 파라미터로 로봇을 렌더링해 배경에 합성 | MuJoCo 오프스크린 렌더링 |
+| 데이터셋 | `observation.state`(54) = 오른팔 7 + 오른손 20 + 왼팔 7 + 왼손 20, `action` = 다음 프레임 관절값, `observation.images.main` = 합성 영상 (AV1) | pyarrow + PyAV (lerobot 패키지 없이 v3.0 형식으로 직접 씀) |
+
+작업 하나의 파일은 `runs/<작업>/`에 있습니다: `output/robot.mp4`(결과), `output/episode.npz`(상태·액션),
+`output/summary.json`(오차·카메라 정보), `output/preview_*.mp4`, `log.txt`.
+
+## 지금 버전의 한계 (다음 작업)
+
+- GPU 단계(SAM2, VACE, DA3)는 이 저장소를 만든 환경에 GPU가 없어 **코드 경로만 CPU에서 시험**했습니다 (학습 안 된 가중치로).
+  실제 품질과 속도는 `scripts/gpu_selfcheck.py`로 확인해 주세요. GPU 없이는 손 지우기가 고정 카메라용(배경 중앙값)이고 카메라는 고정으로 가정합니다.
+- **깊이**는 MediaPipe 손 크기 기준입니다. 손이 평균보다 크거나 작으면 그만큼 거리가 틀립니다. → DA3METRIC-LARGE 미터 깊이로 보정 예정.
+- 손이 오래 안 보이면 로봇 손은 마지막 자세로 멈춰 있습니다. 로봇이 물체보다 항상 앞에 그려집니다 (깊이 가림 처리 없음).
+- RB-Y1 머리 카메라 위치(`camera.HEAD_OFFSET`)와 손 장착 방향은 실제 로봇 값으로 맞춰야 합니다 (`robots/README.md`).
+
+## 라이선스
+
+회사에서 쓰기 위해 코드와 모델 가중치 모두 MIT·Apache-2.0·BSD만 씁니다. 예외는 FFmpeg(LGPL) 하나로, PyAV를 통해 수정 없이 씁니다.
+GPU 단계는 여기에 더해 tqdm·certifi(MPL-2.0)와 NVIDIA CUDA 런타임(NVIDIA 라이선스)이 깔립니다 (THIRD_PARTY.md 참고).
+`.venv/bin/python scripts/license_audit.py`로 설치된 패키지 전체의 라이선스를 확인할 수 있습니다.
+패키지별 확인 내용은 [THIRD_PARTY.md](THIRD_PARTY.md)에 있습니다.
