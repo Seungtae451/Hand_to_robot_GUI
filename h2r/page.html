@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>Hand to Robot GUI</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#141922;--panel2:#1a212c;--line:#252d3a;--text:#e7ebf1;--mute:#8793a6;--acc:#5b9dff;
+--ok:#3fb68b;--warn:#e5a93d;--bad:#ef6a6a;--r:10px;color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans KR",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;transition:.12s}
+button:hover:not(:disabled){border-color:#3a475a;background:#212a37}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--acc);border-color:var(--acc);color:#06101f;font-weight:600}
+button.primary:hover:not(:disabled){background:#7ab0ff;border-color:#7ab0ff}
+button.danger{border-color:#5a2c2c;color:#f3b0b0}
+button.on{background:#233654;border-color:var(--acc);color:#cfe1ff}
+input,select,textarea{background:#0f141b;border:1px solid var(--line);border-radius:8px;padding:5px 8px;min-width:0}
+textarea{resize:vertical;line-height:1.45}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:-1px}
+input[type=checkbox]{accent-color:var(--acc)}
+.mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#app{display:grid;grid-template-rows:54px 1fr;height:100%}
+header{display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0 6px 0 0;letter-spacing:.2px;white-space:nowrap}
+header h1 b{color:var(--acc)}
+#key{width:300px}
+#keystate{font-size:12px;color:var(--mute);white-space:nowrap}
+#keystate.good{color:var(--ok)}#keystate.err{color:var(--bad)}
+#model{max-width:230px;font-size:13px}
+#toast{margin-left:auto;color:var(--mute);font-size:13px;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#toast.err{color:var(--bad)}#toast.good{color:var(--ok)}
+main{display:grid;grid-template-columns:250px minmax(0,1fr) 370px;min-height:0}
+aside{background:var(--panel);border-right:1px solid var(--line);min-height:0;display:flex;flex-direction:column}
+section.side{background:var(--panel);border-left:1px solid var(--line);overflow:auto;min-height:0}
+.h{padding:12px 14px 8px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute);display:flex;align-items:center;justify-content:space-between;gap:8px}
+#runs{overflow-y:auto;flex:1;padding:0 8px 10px}
+.run{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center;padding:7px 10px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+.run:hover{background:var(--panel2)}.run.on{background:#1d2a41;border-color:#2c4a7a}
+.run .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.run .t{font-size:12px;color:var(--mute);grid-column:1/-1}
+.tag{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);white-space:nowrap;color:var(--mute)}
+.tag.running{border-color:var(--acc);color:#cfe1ff}.tag.done{border-color:#24624c;color:#9fe0c6}
+.tag.failed{border-color:#6b2f2f;color:#f3b0b0}.tag.stopped,.tag.ready{color:var(--mute)}
+.tag.blocked,.tag.partial{border-color:#6b5222;color:#f1cf8e}
+#center{display:flex;flex-direction:column;min-width:0;min-height:0;padding:14px 16px;gap:10px;overflow:hidden}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.card h3{margin:0 0 8px;font-size:13px;font-weight:600}
+#form{overflow:auto;display:flex;flex-direction:column;gap:10px}
+#drop{border:1.5px dashed #34405a;border-radius:var(--r);padding:22px;text-align:center;color:var(--mute);cursor:pointer;transition:.12s}
+#drop.over{border-color:var(--acc);background:#16233a;color:var(--text)}
+#drop b{color:var(--text)}
+.files{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.file{display:flex;gap:8px;align-items:center;font-size:13px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.file .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file small{color:var(--mute)}
+.prog{height:6px;background:#0f141b;border:1px solid var(--line);border-radius:99px;overflow:hidden;flex:1}
+.prog i{display:block;height:100%;width:0;background:var(--acc)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mute)}
+.f>input,.f>select,.f>textarea{font-size:14px;color:var(--text)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.note{font-size:12px;color:var(--mute);line-height:1.45}
+.note code,.mono{font-size:12px}
+video,.pv img{display:block;width:100%;max-height:34vh;background:#000;border-radius:8px;border:1px solid var(--line);object-fit:contain}
+#view{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1}
+#media{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#media.one{grid-template-columns:1fr}
+.pv{position:relative}
+.pv .cap{position:absolute;left:6px;top:6px;font-size:11px;background:#000a;padding:1px 7px;border-radius:99px}
+.thumbs{display:flex;gap:6px;overflow-x:auto;margin-top:6px}
+.thumbs img{height:54px;border-radius:6px;border:1px solid var(--line);cursor:pointer;opacity:.75}
+.thumbs img.on{opacity:1;border-color:var(--acc)}
+#log{flex:1;min-height:140px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.ev{font-size:13px;white-space:pre-wrap;word-break:break-word}
+.ev.say{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+.ev.user{background:#1d2a41;border:1px solid #2c4a7a;border-radius:9px;padding:7px 10px;align-self:flex-end;max-width:85%}
+.ev.tool{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#b9c6da;cursor:pointer;padding:2px 4px}
+.ev.tool b{color:var(--acc);font-weight:600;margin-right:6px}
+.ev.tool .res{display:none;margin:4px 0 2px 14px;color:var(--mute);border-left:2px solid var(--line);padding-left:8px;max-height:260px;overflow:auto}
+.ev.tool.open .res{display:block}
+.ev.tool.err b{color:var(--bad)}
+.ev.sys,.ev.log{font-size:12px;color:var(--mute)}
+.ev.sys.err,.ev.end.err{color:var(--bad)}
+.ev.end{border-top:1px solid var(--line);padding-top:6px;color:#cfe1ff}
+.ev .ts{color:#56627a;font-size:11px;margin-right:6px}
+.bar{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:8px 10px}
+.bar textarea{flex:1;height:38px}
+#stats{font-size:12px;color:var(--mute)}
+#empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--mute);padding:30px}
+#empty h2{color:var(--text);font-weight:600;margin:0 0 6px}
+.box{padding:0 14px 12px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+.chk{display:grid;grid-template-columns:14px 1fr;gap:2px 8px;font-size:12px;align-items:start}
+.chk i{width:9px;height:9px;border-radius:99px;margin-top:4px;background:var(--bad)}
+.chk.ok i{background:var(--ok)}.chk.opt i{background:var(--warn)}
+.chk .lb{color:var(--text)}.chk .lb small{color:var(--mute);margin-left:6px}
+.chk .dt{grid-column:2;color:var(--mute);word-break:break-all}
+.chk .hint{grid-column:2;color:#c9b07a;font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all}
+.sf{display:grid;grid-template-columns:110px 1fr;gap:6px;align-items:center;font-size:12px;color:var(--mute)}
+.sf input,.sf select{font-size:13px;color:var(--text)}
+.out{display:flex;flex-direction:column;gap:5px}
+.of{display:flex;gap:6px;align-items:center;font-size:12px}
+.of a{color:#cfe1ff;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
+.of a:hover{text-decoration:underline}
+.of .k{font-size:10px;padding:0 6px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+.of .k.usd{border-color:var(--ok);color:#9fe0c6}
+.md{white-space:pre-wrap;font-size:12px;background:#0f141b;border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-height:320px;overflow:auto}
+.md.err{border-color:#6b2f2f}
+@media(max-width:1250px){main{grid-template-columns:210px minmax(0,1fr) 330px}#key{width:220px}}
+</style></head>
+<style>
+#stages{display:flex;flex-direction:column;gap:4px}
+.stg{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;font-size:13px;padding:3px 6px;border-radius:6px}
+.stg i{width:10px;height:10px;border-radius:99px;background:#2a3343}
+.stg.done i{background:var(--ok)}.stg.cur i{background:var(--acc);box-shadow:0 0 0 3px #5b9dff33}.stg.fail i{background:var(--bad)}
+.stg .pg{font-size:11px;color:var(--mute)}
+.stg button{padding:1px 8px;font-size:11px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button{padding:3px 10px;font-size:12px}
+#logbox{flex:1;min-height:120px;overflow:auto;background:#0f141b;border:1px solid var(--line);border-radius:var(--r);padding:8px 10px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#b9c6da}
+#player video{max-height:46vh}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px}
+.kv span:nth-child(odd){color:var(--mute)}
+.jobsel{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.jobsel label{display:flex;gap:6px;align-items:center;font-size:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+</style></head>
+<body><div id="app">
+<header>
+ <h1>Hand <b>to Robot</b></h1>
+ <span class="note">사람 손 영상 → 로봇 영상 + LeRobot 데이터</span>
+ <span id="toast"></span>
+</header>
+<main>
+ <aside>
+  <div class="h">작업 <button id="newbtn" class="primary" style="padding:3px 10px;font-size:12px;text-transform:none;letter-spacing:0">+ 새 작업</button></div>
+  <div id="runs"></div>
+ </aside>
+ <div id="center">
+  <div id="form">
+   <div class="card">
+    <h3>1. 손 영상</h3>
+    <div id="drop"><b>영상을 여기로 끌어 놓거나 눌러서 고르세요</b><br>
+     내 손으로 물건을 집고 옮기는 영상 (mp4, mov, mkv, webm). 손이 화면에 잘 보이고 밝을수록 좋습니다.</div>
+    <input type="file" id="filein" accept="video/*" hidden>
+    <div class="row" style="margin-top:8px"><input id="pathin" style="flex:1" placeholder="또는 이 PC의 파일 경로: /data/hand/pick_cup.mp4" spellcheck="false"><button id="pathbtn">추가</button></div>
+    <div class="files" id="files"></div>
+    <div id="fpv" style="margin-top:8px" hidden></div>
+   </div>
+   <div class="card">
+    <h3>2. 촬영 방식과 로봇</h3>
+    <div class="grid2">
+     <div class="f"><span>작업 이름</span><input id="name" placeholder="예: pick_cup_01"></div>
+     <div class="f"><span>로봇</span><select id="robot"></select></div>
+     <div class="f"><span>카메라</span><select id="preset"></select></div>
+     <div class="f"><span>카메라 아래로 기울기 (°, 비우면 기본값)</span><input id="pitch" type="number" step="1" placeholder="기본"></div>
+     <div class="f"><span>카메라 수평 화각 (°)</span><input id="hfov" type="number" step="1"></div>
+     <div class="f"><span>또는 초점거리 fx (원본 해상도 px)</span><input id="fx" type="number" step="1" placeholder="모르면 비움"></div>
+    </div>
+    <div class="f" style="margin-top:8px"><span>할 일 (LeRobot 데이터셋의 task 문장)</span><input id="task" placeholder="예: pick up the can and put it in the bowl"></div>
+    <details style="margin-top:8px"><summary class="note" style="cursor:pointer">고급 설정</summary>
+     <div class="grid3" style="margin-top:8px">
+      <div class="f"><span>fps</span><input id="fps" type="number" step="1"></div>
+      <div class="f"><span>긴 변 최대 (px)</span><input id="max_side" type="number" step="16"></div>
+      <div class="f"><span>손 검출 신뢰도</span><input id="min_conf" type="number" step="0.05" min="0.1" max="0.9"></div>
+      <div class="f"><span>시작 (초)</span><input id="start_s" type="number" step="0.1"></div>
+      <div class="f"><span>끝 (초, 비우면 끝까지)</span><input id="end_s" type="number" step="0.1"></div>
+      <div class="f"><span>마스크 여유 (px)</span><input id="mask_dilate" type="number" step="1"></div>
+     </div>
+     <div class="row" style="margin-top:8px;font-size:13px">
+      <label class="row" style="gap:4px"><input type="checkbox" id="auto_place">로봇 위치 자동 보정</label>
+      <label class="row" style="gap:4px"><input type="checkbox" id="enhance">어두운 영상 밝게 해서 검출</label>
+      <label class="row" style="gap:4px"><input type="checkbox" id="mirrored">좌우 반전된 영상 (셀카)</label>
+     </div>
+    </details>
+    <div class="row" style="margin-top:10px"><button class="primary" id="startbtn" style="flex:1">로봇 영상 만들기 시작</button></div>
+   </div>
+   <div class="note">처리 순서: 손 21점 검출 (MediaPipe) → 손·팔 마스크 → 손 지우기 → 팔 IK + 손가락 리타게팅 → 로봇 합성 (MuJoCo).
+    결과는 <span class="mono">runs/&lt;작업&gt;/output/</span>에 저장되고, 여러 작업을 골라 오른쪽에서 LeRobot 데이터셋으로 묶습니다.
+    지금 버전의 손 지우기는 <b>고정 카메라용</b>(배경 중앙값)입니다. 머리 착용 카메라는 화면이 움직여 손 자국이 남을 수 있습니다.</div>
+  </div>
+  <div id="view" hidden>
+   <div class="card"><div class="row" style="justify-content:space-between"><h3 id="vtitle" style="margin:0"></h3>
+    <div class="row"><button id="rerunbtn">처음부터 다시</button><button class="danger" id="stopbtn">중지</button></div></div>
+    <div class="tabs" id="tabs" style="margin-top:8px"></div>
+    <div id="player" style="margin-top:8px"></div>
+   </div>
+   <div id="logbox"></div>
+  </div>
+ </div>
+ <section class="side">
+  <div class="h">진행</div>
+  <div class="box" id="stagebox"><div class="note">작업을 고르면 단계별 진행이 나옵니다.</div></div>
+  <div class="h">결과</div>
+  <div class="box" id="results"><div class="note">작업을 고르면 결과가 여기에 나옵니다.</div></div>
+  <div class="h">LeRobot 데이터셋 만들기</div>
+  <div class="box">
+   <div class="jobsel" id="jobsel"></div>
+   <div class="row"><input id="dsname" style="flex:1" placeholder="데이터셋 이름 (예: rby1_pick_cup)"><label class="row note" style="gap:3px"><input type="checkbox" id="dsover">덮어쓰기</label></div>
+   <button class="primary" id="dsbtn">고른 작업으로 데이터셋 만들기</button>
+   <div id="dsstate" class="note"></div>
+   <div id="dslist" class="out"></div>
+  </div>
+  <div class="h">환경 점검 <button id="chkbtn" style="padding:2px 9px;font-size:12px;text-transform:none;letter-spacing:0">다시 확인</button></div>
+  <div class="box" id="checks"></div>
+ </section>
+</main>
+</div>
+<script>
+const $=s=>document.querySelector(s);
+let S=null,cur=null,J=null,poll=null,pending=null,tab='output/robot.mp4',lastKey='';
+function toast(m,c=''){const t=$('#toast');t.textContent=m;t.className=c;t.title=m;}
+async function api(p,b){const o=b===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)};
+ const r=await fetch(p,o);const j=await r.json().catch(()=>({error:'HTTP '+r.status}));if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));return j;}
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtSize=n=>n>1e9?(n/1e9).toFixed(2)+' GB':n>1e6?(n/1e6).toFixed(1)+' MB':Math.max(1,Math.round(n/1e3))+' KB';
+const ST={ready:'대기',running:'실행 중',done:'완료',failed:'실패',stopped:'중지됨'};
+const TABS=[['output/robot.mp4','로봇 합성'],['output/preview_hands.mp4','손 검출'],['output/preview_mask.mp4','마스크'],['output/preview_clean.mp4','손 지운 배경'],['input','원본']];
+function opts(sel,list,val){sel.innerHTML=list.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');if(val!=null)sel.value=val;}
+
+async function load(){S=await api('/api/state');render();}
+function render(){
+ if(!$('#robot').options.length){const d=S.defaults;opts($('#robot'),S.robots,d.robot);opts($('#preset'),S.presets,d.camera_preset);
+  $('#hfov').value=d.hfov;$('#fps').value=d.fps;$('#max_side').value=d.max_side;$('#min_conf').value=d.min_conf;$('#mask_dilate').value=d.mask_dilate;
+  $('#auto_place').checked=d.auto_place;$('#enhance').checked=d.enhance;$('#mirrored').checked=d.mirrored;}
+ renderJobs();renderChecks();renderDatasets();
+}
+function renderJobs(){
+ $('#runs').innerHTML=S.jobs.length?S.jobs.map(j=>{const lab=j.running?`${ST.running} ${Math.round(j.progress*100)}%`:(ST[j.state]||j.state);
+  return `<div class="run${cur===j.id?' on':''}" data-id="${esc(j.id)}"><span class="n">${esc(j.name)}</span><span class="tag ${j.running?'running':j.state}">${esc(lab)}</span><span class="t">${esc(j.created)}${j.stage&&j.running?' · '+esc(stageLabel(j.stage)):''}</span></div>`}).join('')
+  :'<div class="note" style="padding:8px 10px">아직 작업이 없습니다. 가운데에서 영상을 넣고 시작하세요.</div>';
+ document.querySelectorAll('.run').forEach(el=>el.onclick=()=>openJob(el.dataset.id));
+ const sel=new Set([...document.querySelectorAll('#jobsel input:checked')].map(x=>x.value));
+ const done=S.jobs.filter(j=>j.has_result);
+ $('#jobsel').innerHTML=done.length?done.map(j=>`<label><input type="checkbox" value="${esc(j.id)}" ${sel.has(j.id)?'checked':''}>${esc(j.name)} <small class="note">${esc(j.task||'')}</small></label>`).join(''):'<div class="note">결과가 나온 작업이 여기에 나옵니다.</div>';
+}
+const stageLabel=s=>(S.stages.find(x=>x[0]===s)||[s,s])[1];
+function renderChecks(){
+ const need={required:'필수',optional:'선택'};
+ $('#checks').innerHTML=S.checks.map(c=>`<div class="chk ${c.ok?'ok':(c.need==='optional'?'opt':'')}"><i></i><span class="lb">${esc(c.label)}<small>${need[c.need]||''}</small></span><span class="dt">${esc(c.detail)}</span>${c.ok||!c.hint?'':`<span class="hint">${esc(c.hint)}</span>`}</div>`).join('')+(S.checks_busy?'<div class="note">점검 중…</div>':'');
+ if(S.checks_busy)setTimeout(async()=>{S=await api('/api/state');renderChecks();},1500);
+}
+function renderDatasets(){
+ const r=S.ds_jobs.filter(d=>d.state!=='done'||d.message);
+ $('#dsstate').innerHTML=r.map(d=>`<div style="color:${d.state==='failed'?'var(--bad)':d.state==='done'?'var(--ok)':'var(--text)'}">${esc(d.name)}: ${d.state==='running'?'만드는 중 '+Math.round(d.progress*100)+'%':esc(d.message)}</div>`).join('');
+ $('#dslist').innerHTML=S.datasets.map(d=>`<div class="of"><span class="k">LeRobot</span><span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis" title="${esc(d.path)}">${esc(d.path)}</span><small class="note">${d.episodes}개 · ${d.frames}프레임</small></div>`).join('');
+ if(S.ds_jobs.some(d=>d.state==='running'))setTimeout(async()=>{S=await api('/api/state');renderDatasets();renderJobs();},1500);
+}
+
+// ---------- new job
+function showForm(){cur=null;stopPoll();$('#form').hidden=false;$('#view').hidden=true;renderJobs();
+ $('#stagebox').innerHTML='<div class="note">작업을 고르면 단계별 진행이 나옵니다.</div>';$('#results').innerHTML='<div class="note">작업을 고르면 결과가 여기에 나옵니다.</div>';}
+function renderFile(){
+ if(!pending){$('#files').innerHTML='';$('#fpv').hidden=true;return;}
+ const f=pending;$('#files').innerHTML=`<div class="file"><span class="nm">${esc(f.name)}</span>${f.progress!=null&&f.progress<1?`<div class="prog"><i style="width:${(f.progress*100).toFixed(0)}%"></i></div>`:`<small>${f.size?fmtSize(f.size):''}</small>`}<button id="rmfile" style="padding:2px 8px">✕</button></div>`;
+ $('#rmfile').onclick=()=>{pending=null;renderFile();};
+ if(f.path){$('#fpv').innerHTML=`<video src="/api/media?path=${encodeURIComponent(f.path)}" controls muted></video>`;$('#fpv').hidden=false;}}
+function upload(file){
+ pending={name:file.name,size:file.size,progress:0};renderFile();const ent=pending;
+ const x=new XMLHttpRequest();x.open('POST','/api/upload?name='+encodeURIComponent(file.name));
+ x.setRequestHeader('Content-Type','application/octet-stream');x.setRequestHeader('X-H2R','1');
+ x.upload.onprogress=e=>{if(e.lengthComputable&&pending===ent){ent.progress=e.loaded/e.total;renderFile();}};
+ x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+  if(x.status===200&&!j.error){Object.assign(ent,j,{progress:1});toast('올림: '+file.name,'good');if(!$('#name').value)$('#name').value=file.name.replace(/\.[^.]+$/,'');}
+  else{pending=null;toast(j.error||('업로드 실패 '+x.status),'err');}renderFile();};
+ x.onerror=()=>{pending=null;renderFile();toast('업로드 실패','err');};x.send(file);}
+const drop=$('#drop');drop.onclick=()=>$('#filein').click();
+$('#filein').onchange=e=>{if(e.target.files[0])upload(e.target.files[0]);e.target.value='';};
+['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over');}));
+['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over');}));
+drop.addEventListener('drop',e=>{if(e.dataTransfer.files[0])upload(e.dataTransfer.files[0]);});
+$('#pathbtn').onclick=async()=>{const p=$('#pathin').value.trim();if(!p)return;try{const j=await api('/api/addpath',{path:p});pending=Object.assign(j,{progress:1});renderFile();$('#pathin').value='';if(!$('#name').value)$('#name').value=j.name.replace(/\.[^.]+$/,'');}catch(e){toast(e.message,'err');}};
+$('#pathin').onkeydown=e=>{if(e.key==='Enter')$('#pathbtn').click();};
+const num=id=>{const v=$(id).value.trim();return v===''?null:Number(v);};
+$('#startbtn').onclick=async()=>{
+ if(!pending||!pending.path)return toast('영상을 먼저 올려 주세요 (업로드가 끝날 때까지 기다려 주세요).','err');
+ const req={video:pending.path,name:$('#name').value.trim(),robot:$('#robot').value,camera_preset:$('#preset').value,
+  camera_pitch:num('#pitch'),hfov:num('#hfov')??70,fx:num('#fx'),task:$('#task').value.trim(),fps:num('#fps')??30,max_side:num('#max_side')??640,
+  min_conf:num('#min_conf')??0.3,start:num('#start_s')??0,end:num('#end_s'),mask_dilate:num('#mask_dilate')??8,
+  auto_place:$('#auto_place').checked,enhance:$('#enhance').checked,mirrored:$('#mirrored').checked,start_now:true};
+ $('#startbtn').disabled=true;
+ try{const j=await api('/api/create',req);pending=null;renderFile();$('#name').value='';S.jobs=j.jobs;openJob(j.id);toast('작업을 시작했습니다.','good');}
+ catch(e){toast(e.message,'err');}finally{$('#startbtn').disabled=false;}};
+
+// ---------- job view
+function stopPoll(){if(poll){clearTimeout(poll);poll=null;}}
+async function openJob(id){cur=id;lastKey='';$('#form').hidden=true;$('#view').hidden=false;stopPoll();await refresh();}
+async function refresh(){
+ if(!cur)return;const id=cur;
+ try{J=await api('/api/job?id='+encodeURIComponent(id));if(id!==cur)return;renderJob();
+  const s=S.jobs.find(x=>x.id===id);if(s){Object.assign(s,{state:J.state,running:J.running,progress:J.progress,stage:J.stage,has_result:J.has_result});}renderJobs();
+  poll=setTimeout(refresh,J.running?1000:4000);}catch(e){toast(e.message,'err');poll=setTimeout(refresh,5000);}}
+const mu=rel=>`/api/media?job=${encodeURIComponent(cur)}&rel=${encodeURIComponent(rel)}`;
+function renderJob(){
+ $('#vtitle').textContent=J.name+(J.task?' — '+J.task:'');
+ $('#stopbtn').disabled=!J.running;$('#rerunbtn').disabled=J.running;
+ const have=new Map(J.files.map(f=>[f.rel,f]));
+ $('#tabs').innerHTML=TABS.map(([rel,l])=>{const ok=rel==='input'?J.input.length:have.has(rel);return `<button data-tab="${rel}" class="${tab===rel?'on':''}" ${ok?'':'disabled'}>${l}</button>`}).join('');
+ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;lastKey='';renderJob();});
+ let rel=tab==='input'?J.input[0]:tab;
+ if(!(tab==='input'?J.input.length:have.has(tab))){const f=TABS.find(([r])=>r==='input'?J.input.length:have.has(r));rel=f?(f[0]==='input'?J.input[0]:f[0]):null;}
+ const f=have.get(rel);const key=rel+'#'+(f?f.mtime+':'+f.size:'');
+ if(key!==lastKey){lastKey=key;$('#player').innerHTML=rel?`<video src="${mu(rel)}&t=${f?f.mtime:0}" controls muted loop autoplay></video>`:'<div class="note">아직 볼 영상이 없습니다.</div>';}
+ const lb=$('#logbox');const atBottom=lb.scrollHeight-lb.scrollTop-lb.clientHeight<40;lb.textContent=J.log.join('\n')||'로그가 아직 없습니다.';if(atBottom)lb.scrollTop=lb.scrollHeight;
+ // stages
+ $('#stagebox').innerHTML='<div id="stages">'+S.stages.map(([s,l])=>{const d=J.done.includes(s),c=J.running&&J.stage===s,fl=J.state==='failed'&&J.stage===s;
+  return `<div class="stg ${d?'done':''} ${c?'cur':''} ${fl?'fail':''}"><i></i><span>${esc(l)}</span><span class="row">${c?`<span class="pg">${Math.round(J.progress*100)}%</span>`:''}${!J.running?`<button data-from="${s}" title="이 단계부터 다시 실행">여기부터</button>`:''}</span></div>`}).join('')+'</div>'
+  +(J.error?`<div class="md err">${esc(J.error)}</div>`:'');
+ document.querySelectorAll('[data-from]').forEach(b=>b.onclick=async()=>{try{await api('/api/start',{id:cur,from:b.dataset.from});stopPoll();refresh();toast(stageLabel(b.dataset.from)+'부터 다시 실행합니다.','good');}catch(e){toast(e.message,'err');}});
+ // results
+ let h='';const sm=J.summary;
+ if(sm){h+=`<div class="kv"><span>프레임</span><span>${sm.frames} (${sm.fps} fps, ${sm.size.join('×')})</span><span>상태 차원</span><span>${sm.state_names.length} (팔 7 + 손 20, 양쪽)</span>`;
+  for(const s of ['right','left'])if(sm[s+'_wrist_err_mm']!=null)h+=`<span>${s==='right'?'오른손':'왼손'} 오차</span><span>손목 ${sm[s+'_wrist_err_mm']} mm · 손끝 ${sm[s+'_tip_err_mm']} mm</span>`;
+  h+='</div>';}
+ const outs=J.files.filter(f=>f.rel.startsWith('output/'));
+ if(outs.length)h+='<div class="out">'+outs.map(f=>`<div class="of"><span class="k">${esc(f.rel.split('.').pop())}</span><a href="${mu(f.rel)}" download>${esc(f.rel)}</a><small class="note">${fmtSize(f.size)}</small></div>`).join('')+'</div>';
+ if(!h)h=`<div class="note">${J.running?'처리 중입니다. 단계가 끝날 때마다 미리보기가 생깁니다.':'결과가 없습니다.'}</div>`;
+ h+=`<div class="row"><button id="delbtn" class="danger" style="padding:3px 10px;font-size:12px">작업 삭제</button></div>`;
+ $('#results').innerHTML=h;
+ $('#delbtn').onclick=async()=>{if(!armDelete())return;try{const x=await api('/api/delete',{id:cur});S.jobs=x.jobs;showForm();toast('삭제했습니다.');}catch(e){toast(e.message,'err');}};
+}
+let delArm=null;
+function armDelete(){if(delArm===cur){delArm=null;return true;}delArm=cur;toast('한 번 더 누르면 runs/'+cur+' 폴더를 지웁니다.','err');setTimeout(()=>{delArm=null;},4000);return false;}
+$('#stopbtn').onclick=async()=>{try{await api('/api/stop',{id:cur});toast('중지했습니다.');}catch(e){toast(e.message,'err');}};
+$('#rerunbtn').onclick=async()=>{try{await api('/api/start',{id:cur});stopPoll();refresh();toast('처음부터 다시 실행합니다.','good');}catch(e){toast(e.message,'err');}};
+$('#newbtn').onclick=showForm;
+$('#dsbtn').onclick=async()=>{const jobs=[...document.querySelectorAll('#jobsel input:checked')].map(x=>x.value);
+ try{await api('/api/dataset',{jobs,name:$('#dsname').value.trim(),overwrite:$('#dsover').checked});S=await api('/api/state');renderDatasets();toast('데이터셋을 만드는 중입니다.','good');}catch(e){toast(e.message,'err');}};
+$('#chkbtn').onclick=async()=>{try{await api('/api/checks',{});S=await api('/api/state');renderChecks();}catch(e){toast(e.message,'err');}};
+setInterval(async()=>{if(cur)return;try{S=await api('/api/state');renderJobs();}catch(e){}},5000);
+load().catch(e=>toast(e.message,'err'));
+</script>
+</body></html>

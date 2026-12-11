@@ -1,0 +1,160 @@
+{
+ "id": "rby1",
+ "label": "Rainbow RB-Y1 (기본 그리퍼)",
+ "urdf": "model_v1.2.urdf",
+ "description": "RB-Y1 model A (wheeled), URDF v1.2, stock parallel grippers. model.urdf (v1.0) and model_v1.1.urdf are kept too.",
+ "source": "https://github.com/RainbowRobotics/rby1-sdk/tree/dc2b2c35cfc41f9dc0a2793540e94ec25566e8a1/models/rby1a/urdf",
+ "license": "Apache-2.0 (LICENSE, NOTICE)",
+ "spec": {
+  "name": "rby1",
+  "kind": "half_humanoid",
+  "_note": "Written for this GUI from the official URDF. Joint names, limits and the shoulder position come from the URDF; base standoff, drive gains, home pose and grasp settings are estimates, not calibrated on a real robot.",
+  "urdf": {
+   "body": "{urdf}"
+  },
+  "base": {
+   "type": "fixed",
+   "mount": "floor",
+   "height": 0.0,
+   "standoff": [
+    0.15,
+    0.55
+   ],
+   "lateral": [
+    -0.6,
+    0.6
+   ],
+   "yaw_tol_deg": 25,
+   "_note": "wheeled base standing on the floor in front of the support; estimates, adjust to your setup"
+  },
+  "drives": [
+   {
+    "match": "^torso_",
+    "kp": 20000.0,
+    "max_force": 20000.0
+   },
+   {
+    "match": "^(right|left)_arm_",
+    "kp": 4000.0,
+    "max_force": 2000.0
+   },
+   {
+    "match": "^head_",
+    "kp": 2000.0,
+    "max_force": 500.0
+   },
+   {
+    "match": "^gripper_finger",
+    "kp": 2000.0,
+    "max_force": 200.0
+   },
+   {
+    "match": ".",
+    "kp": 400.0,
+    "max_force": 200.0
+   }
+  ],
+  "home": {
+   "right_arm_3": -1.5708,
+   "left_arm_3": -1.5708
+  },
+  "arms": {
+   "right": {
+    "ik_joints": [
+     "right_arm_0",
+     "right_arm_1",
+     "right_arm_2",
+     "right_arm_3",
+     "right_arm_4",
+     "right_arm_5",
+     "right_arm_6"
+    ],
+    "shoulder": [
+     0.0,
+     -0.22,
+     1.37
+    ],
+    "tcp_link": "ee_right",
+    "tcp_offset": [
+     0,
+     0,
+     -0.13
+    ],
+    "tcp_axes": {
+     "approach": "-z",
+     "closing": "+x"
+    },
+    "ee": {
+     "type": "parallel",
+     "joints": "^gripper_finger_r",
+     "max_width": 0.1,
+     "close": {
+      "mode": "targets",
+      "open": {
+       "gripper_finger_r1": -0.05,
+       "gripper_finger_r2": -0.05
+      },
+      "closed": {
+       "gripper_finger_r1": 0.0,
+       "gripper_finger_r2": 0.0
+      }
+     },
+     "grasp": "antipodal",
+     "_note": "prismatic fingers, limit [-0.05, 0] m each; which end is open is an estimate"
+    }
+   },
+   "left": {
+    "ik_joints": [
+     "left_arm_0",
+     "left_arm_1",
+     "left_arm_2",
+     "left_arm_3",
+     "left_arm_4",
+     "left_arm_5",
+     "left_arm_6"
+    ],
+    "shoulder": [
+     0.0,
+     0.22,
+     1.37
+    ],
+    "tcp_link": "ee_left",
+    "tcp_offset": [
+     0,
+     0,
+     -0.13
+    ],
+    "tcp_axes": {
+     "approach": "-z",
+     "closing": "+x"
+    },
+    "ee": {
+     "type": "parallel",
+     "joints": "^gripper_finger_l",
+     "max_width": 0.1,
+     "close": {
+      "mode": "targets",
+      "open": {
+       "gripper_finger_l1": -0.05,
+       "gripper_finger_l2": -0.05
+      },
+      "closed": {
+       "gripper_finger_l1": 0.0,
+       "gripper_finger_l2": 0.0
+      }
+     },
+     "grasp": "antipodal",
+     "_note": "prismatic fingers, limit [-0.05, 0] m each; which end is open is an estimate"
+    }
+   }
+  },
+  "physics": {
+   "disable_gravity": true,
+   "self_collision": false,
+   "solver_iters": [
+    32,
+    4
+   ]
+  }
+ }
+}
