@@ -167,6 +167,13 @@ video,.pv img{display:block;width:100%;max-height:34vh;background:#000;border-ra
       <div class="f"><span>끝 (초, 비우면 끝까지)</span><input id="end_s" type="number" step="0.1"></div>
       <div class="f"><span>마스크 여유 (px)</span><input id="mask_dilate" type="number" step="1"></div>
      </div>
+     <div class="grid3" style="margin-top:8px">
+      <div class="f"><span>손 마스크</span><select id="mask_method"><option value="auto">자동 (GPU면 SAM2)</option><option value="sam2">SAM2 (GPU)</option><option value="keypoints">키포인트 (CPU)</option></select></div>
+      <div class="f"><span>손 지우기</span><select id="inpaint"><option value="auto">자동 (GPU면 VACE)</option><option value="vace">VACE (GPU)</option><option value="plate">배경 중앙값 (CPU, 고정 카메라)</option></select></div>
+      <div class="f"><span>카메라 움직임</span><select id="camera_method"><option value="auto">자동 (머리 착용이면 DA3)</option><option value="da3">DA3로 추정 (GPU)</option><option value="fixed">고정</option></select></div>
+      <div class="f"><span>SAM2 크기</span><select id="sam2_size"><option>tiny</option><option>small</option><option>base_plus</option><option>large</option></select></div>
+      <div class="f"><span>VACE 스텝 (많을수록 느리고 깨끗)</span><input id="vace_steps" type="number" step="5" min="5" max="50"></div>
+     </div>
      <div class="row" style="margin-top:8px;font-size:13px">
       <label class="row" style="gap:4px"><input type="checkbox" id="auto_place">로봇 위치 자동 보정</label>
       <label class="row" style="gap:4px"><input type="checkbox" id="enhance">어두운 영상 밝게 해서 검출</label>
@@ -175,9 +182,9 @@ video,.pv img{display:block;width:100%;max-height:34vh;background:#000;border-ra
     </details>
     <div class="row" style="margin-top:10px"><button class="primary" id="startbtn" style="flex:1">로봇 영상 만들기 시작</button></div>
    </div>
-   <div class="note">처리 순서: 손 21점 검출 (MediaPipe) → 손·팔 마스크 → 손 지우기 → 팔 IK + 손가락 리타게팅 → 로봇 합성 (MuJoCo).
+   <div class="note">처리 순서: 손 21점 검출 (MediaPipe) → 손·팔 마스크 (SAM2) → 손 지우기 (VACE) → 카메라 움직임 (DA3) → 팔 IK + 손가락 리타게팅 → 로봇 합성 (MuJoCo).
     결과는 <span class="mono">runs/&lt;작업&gt;/output/</span>에 저장되고, 여러 작업을 골라 오른쪽에서 LeRobot 데이터셋으로 묶습니다.
-    지금 버전의 손 지우기는 <b>고정 카메라용</b>(배경 중앙값)입니다. 머리 착용 카메라는 화면이 움직여 손 자국이 남을 수 있습니다.</div>
+    괄호 안의 GPU 단계는 <span class="mono">bash scripts/setup_gpu.sh</span>를 한 번 실행하고 CUDA GPU가 있을 때만 쓰입니다. 없으면 자동으로 CPU 방식(키포인트 마스크, 배경 중앙값, 고정 카메라)으로 바뀌고 로그에 이유가 남습니다.</div>
   </div>
   <div id="view" hidden>
    <div class="card"><div class="row" style="justify-content:space-between"><h3 id="vtitle" style="margin:0"></h3>
@@ -222,6 +229,7 @@ async function load(){S=await api('/api/state');render();}
 function render(){
  if(!$('#robot').options.length){const d=S.defaults;opts($('#robot'),S.robots,d.robot);opts($('#preset'),S.presets,d.camera_preset);
   $('#hfov').value=d.hfov;$('#fps').value=d.fps;$('#max_side').value=d.max_side;$('#min_conf').value=d.min_conf;$('#mask_dilate').value=d.mask_dilate;
+  for(const k of ['mask_method','inpaint','camera_method','sam2_size','vace_steps'])$('#'+k).value=d[k];
   $('#auto_place').checked=d.auto_place;$('#enhance').checked=d.enhance;$('#mirrored').checked=d.mirrored;}
  renderJobs();renderChecks();renderDatasets();
 }
@@ -277,6 +285,7 @@ $('#startbtn').onclick=async()=>{
  const req={video:pending.path,name:$('#name').value.trim(),robot:$('#robot').value,camera_preset:$('#preset').value,
   camera_pitch:num('#pitch'),hfov:num('#hfov')??70,fx:num('#fx'),task:$('#task').value.trim(),fps:num('#fps')??30,max_side:num('#max_side')??640,
   min_conf:num('#min_conf')??0.3,start:num('#start_s')??0,end:num('#end_s'),mask_dilate:num('#mask_dilate')??8,
+  mask_method:$('#mask_method').value,inpaint:$('#inpaint').value,camera_method:$('#camera_method').value,sam2_size:$('#sam2_size').value,vace_steps:num('#vace_steps')??25,
   auto_place:$('#auto_place').checked,enhance:$('#enhance').checked,mirrored:$('#mirrored').checked,start_now:true};
  $('#startbtn').disabled=true;
  try{const j=await api('/api/create',req);pending=null;renderFile();$('#name').value='';S.jobs=j.jobs;openJob(j.id);toast('작업을 시작했습니다.','good');}

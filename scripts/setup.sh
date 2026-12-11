@@ -4,6 +4,7 @@
 #   git clone https://github.com/Seungtae451/Hand_to_robot_GUI.git && cd Hand_to_robot_GUI
 #   bash scripts/setup.sh
 #
+# Python 3.12 is preferred (the optional GPU stages need 3.10-3.12).
 # Environment:  PYTHON=/usr/bin/python3.12   PYPI_MIRROR=https://<mirror>/.../simple   SSL_CERT_FILE=/path/ca.pem
 # Creates .venv, installs requirements.txt (+ mediapipe without its unused dependencies), downloads the MediaPipe
 # hand model (Apache-2.0) to models/, converts the robot URDF for MuJoCo, and runs the environment check.
@@ -21,7 +22,7 @@ case "${1:-}" in -h|--help) sed -n '2,10p' "$0"; exit 0 ;; esac
 say "Python"
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
-  for c in python3.13 python3.12 python3.11 python3.10 python3; do
+  for c in python3.12 python3.11 python3.10 python3.13 python3; do
     if command -v "$c" >/dev/null && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then PY="$c"; break; fi
   done
 fi

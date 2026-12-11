@@ -20,16 +20,61 @@ from pathlib import Path
 
 import numpy as np
 
-STAGES = ["ingest", "hands", "mask", "inpaint", "retarget", "render"]
+STAGES = ["ingest", "hands", "mask", "inpaint", "camera", "retarget", "render"]
 LABELS = {"ingest": "영상 읽기", "hands": "손 21점 검출", "mask": "손·팔 마스크", "inpaint": "손 지우기",
+          "camera": "카메라 움직임",
           "retarget": "로봇 동작 계산 (IK)", "render": "로봇 합성"}
 
 DEFAULTS = {
     "fps": 30, "max_side": 640, "start": 0.0, "end": None, "mirrored": False, "min_conf": 0.3, "enhance": True,
     "hfov": 70.0, "fx": None, "camera_preset": "front", "camera_pos": None, "camera_yaw": None,
-    "camera_pitch": None, "auto_place": True, "mask_dilate": 8, "mask_scale": 1.0, "inpaint": "plate",
+    "camera_pitch": None, "auto_place": True, "mask_dilate": 8, "mask_scale": 1.0,
     "max_gap_s": 0.5, "smooth_s": 0.25, "robot": "rby1_dg5f", "task": "",
+    # GPU stages; "auto" = use the GPU method when its packages, weights and a CUDA GPU are present, else the CPU one
+    "mask_method": "auto",      # auto | sam2 | keypoints
+    "sam2_size": "base_plus",   # tiny | small | base_plus | large
+    "inpaint": "auto",          # auto | vace | plate
+    "vace_steps": 25, "vace_prompt": "",
+    "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
 }
+
+
+def _cuda():
+    try:
+        import torch
+
+        return torch.cuda.is_available()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def choose(job, key, gpu_name, cpu_name, available, applies=True):
+    """Resolve an auto / GPU / CPU option. auto uses the GPU method only with a CUDA GPU and falls back otherwise;
+    an explicit GPU choice that cannot run is an error (an explicit choice without CUDA runs on the CPU, slowly)."""
+    want = job.cfg[key]
+    if want == cpu_name or (want == "auto" and not applies):
+        return cpu_name
+    ok, why = available()
+    if ok and want == "auto" and not _cuda():
+        ok, why = False, "CUDA GPU 없음"
+    if ok:
+        if not _cuda():
+            job.log(f"{gpu_name}: CUDA GPU가 없어 CPU로 실행합니다 (느림).")
+        return gpu_name
+    if want == gpu_name:
+        raise RuntimeError(f"{gpu_name}를 쓸 수 없습니다: {why}")
+    job.log(f"{gpu_name} 대신 {cpu_name} 사용 ({why})")
+    return cpu_name
+    ok, why = available()
+    if ok and (gpu_name != "vace" and gpu_name != "da3" and gpu_name != "sam2" or True):
+        if want in ("auto", gpu_name):
+            if gpu_name != "vace" and not _cuda():
+                job.log(f"{gpu_name}: CUDA GPU가 없어 CPU로 실행합니다 (느림).")
+            return gpu_name
+    if want == gpu_name:
+        raise RuntimeError(f"{gpu_name}를 쓸 수 없습니다: {why}")
+    job.log(f"{gpu_name} 대신 {cpu_name} 사용 ({why})")
+    return cpu_name
 
 
 class Job:
@@ -122,8 +167,23 @@ def st_mask(job):
     m = job.meta()
     frames = job.frames()
     hs = H.load(job.work / "hands.npz")
-    masks = M.make_masks(frames, hs, dilate_px=job.cfg["mask_dilate"], scale=job.cfg["mask_scale"],
-                         progress=job.progress)
+    from ..gpu import sam2_mask
+
+    size = job.cfg["sam2_size"]
+    method = choose(job, "mask_method", "sam2", "keypoints", lambda: sam2_mask.available(size))
+    if method == "sam2":
+        from scipy.ndimage import binary_dilation
+
+        seg = sam2_mask.segment(frames, hs, size=size, progress=lambda x: job.progress(0.8 * x), log=job.log)
+        # keep a thin keypoint mask too, so fingers that SAM2 misses are still removed
+        thin = M.make_masks(frames, hs, dilate_px=2, scale=job.cfg["mask_scale"])
+        d = max(1, int(job.cfg["mask_dilate"]) // 2)
+        masks = [binary_dilation(a, iterations=d) | b for a, b in zip(seg, thin)]
+        job.progress(1.0)
+    else:
+        masks = M.make_masks(frames, hs, dilate_px=job.cfg["mask_dilate"], scale=job.cfg["mask_scale"],
+                             progress=job.progress)
+    job.log(f"마스크 방식: {method}")
     np.savez_compressed(job.work / "masks.npz", bits=np.packbits(np.stack(masks), axis=-1),
                         shape=np.array(masks[0].shape))
     write_video(job.out / "preview_mask.mp4", [M.overlay(f, k) for f, k in zip(frames, masks)], m["fps"])
@@ -145,18 +205,82 @@ def st_inpaint(job):
     m = job.meta()
     frames = job.frames()
     masks = load_masks(job)
-    method = job.cfg["inpaint"]
-    if method != "plate":
-        raise NotImplementedError(f"인페인팅 방식 '{method}'은 아직 없습니다 (지금은 plate만).")
-    if job.cfg["camera_preset"] == "head":
-        job.log("주의: 머리 착용 카메라는 화면이 움직여서 plate 방식의 품질이 떨어집니다 (VACE 연결 예정).")
-    plate, hole = I.background_plate(frames, masks)
-    Image.fromarray(plate).save(job.work / "plate.png")
-    if hole.any():
-        job.log(f"모든 프레임에서 가려진 영역 {hole.mean() * 100:.1f}%는 주변 색으로 채웠습니다.")
-    clean = I.fill_with_plate(frames, masks, plate, progress=job.progress)
+    from ..gpu import vace_inpaint
+
+    method = choose(job, "inpaint", "vace", "plate", vace_inpaint.available)
+    job.log(f"손 지우기 방식: {method}")
+    if method == "vace":
+        clean = vace_inpaint.inpaint(frames, masks, prompt=job.cfg["vace_prompt"] or vace_inpaint.PROMPT,
+                                     steps=int(job.cfg["vace_steps"]), progress=job.progress, log=job.log)
+    else:
+        if job.cfg["camera_preset"] == "head":
+            job.log("주의: 머리 착용 카메라는 화면이 움직여서 plate 방식의 품질이 떨어집니다 (GPU의 VACE 권장).")
+        plate, hole = I.background_plate(frames, masks)
+        Image.fromarray(plate).save(job.work / "plate.png")
+        if hole.any():
+            job.log(f"모든 프레임에서 가려진 영역 {hole.mean() * 100:.1f}%는 주변 색으로 채웠습니다.")
+        clean = I.fill_with_plate(frames, masks, plate, progress=job.progress)
     write_video(job.work / "clean.mp4", clean, m["fps"], crf=18)
     write_video(job.out / "preview_clean.mp4", clean, m["fps"])
+
+
+HAND_KP = [0, 5, 9, 13, 17]
+
+
+def st_camera(job):
+    """Per-frame camera motion: identity for a fixed camera, DA3-BASE poses for a moving (head) camera."""
+    from ..gpu import da3_camera
+    from . import camera as C
+    from . import hands as H
+    from .geometry import lift_hand
+
+    c, m = job.cfg, job.meta()
+    n = m["n"]
+    K = np.array(m["K"])
+    method = choose(job, "camera_method", "da3", "fixed", da3_camera.available, applies=c["camera_preset"] == "head")
+    if method == "fixed":
+        job.log("카메라 고정으로 가정합니다.")
+        np.savez_compressed(job.work / "camera.npz", traj=C.fixed_trajectory(n), K=K, method="fixed")
+        return
+    frames = job.frames()
+    hs = H.load(job.work / "hands.npz")
+    # hand points + their metric depth (from the average hand size) fix DA3's unknown scale
+    px = np.full((n, 2 * len(HAND_KP), 2), np.nan)
+    zm = np.full((n, 2 * len(HAND_KP)), np.nan)
+    for j, s in enumerate(("right", "left")):
+        h = hs[s]
+        for i in np.nonzero(h["valid"])[0]:
+            P = lift_hand(h["px"][i], h["world"][i], K)
+            sl = slice(j * len(HAND_KP), (j + 1) * len(HAND_KP))
+            px[i, sl] = h["px"][i][HAND_KP]
+            zm[i, sl] = P[HAND_KP, 2]
+    r = da3_camera.estimate(frames, px, zm, progress=job.progress, log=job.log)
+    # the hand depths above used the guessed focal length; correct them with DA3's estimate (depth ~ fx).
+    # A focal length the user typed wins, and an implausible DA3 estimate (over 3x off the guess) is ignored.
+    r_fx = r["K"][0, 0] / K[0, 0]
+    K_use = r["K"]
+    if c["fx"]:
+        job.log(f"입력한 fx {K[0, 0]:.0f}px를 씁니다 (DA3 추정 {r['K'][0, 0]:.0f}px).")
+        r_fx, K_use = 1.0, K
+    elif not 1 / 3 < r_fx < 3:
+        job.log(f"!! DA3 초점거리 {r['K'][0, 0]:.0f}px가 화각 기준 {K[0, 0]:.0f}px와 너무 달라 쓰지 않습니다.")
+        r_fx, K_use = 1.0, K
+    traj = r["traj"].copy()
+    traj[:, :3, 3] *= r_fx
+    step = np.linalg.norm(np.diff(traj[:, :3, 3], axis=0), axis=1)
+    ang = [np.degrees(np.arccos(np.clip((np.trace(traj[i, :3, :3]) - 1) / 2, -1, 1))) for i in range(n)]
+    job.log(f"DA3: fx {K_use[0, 0]:.0f}px, 카메라 이동 합계 {step.sum():.2f} m, 최대 회전 {max(ang):.0f}°")
+    np.savez_compressed(job.work / "camera.npz", traj=traj, K=K_use, method="da3", key_idx=r["key_idx"])
+
+
+def load_camera(job, n, K):
+    from . import camera as C
+
+    f = job.work / "camera.npz"
+    if not f.is_file():
+        return C.fixed_trajectory(n), K
+    z = np.load(f)
+    return z["traj"][:n], z["K"]
 
 
 def st_retarget(job):
@@ -167,8 +291,8 @@ def st_retarget(job):
     from .robot import RobotModel, load_spec
 
     c, m = job.cfg, job.meta()
-    K = np.array(m["K"])
     n, fps = m["n"], m["fps"]
+    traj, K = load_camera(job, n, np.array(m["K"]))
     hs = H.load(job.work / "hands.npz")
     rm = RobotModel(load_spec(c["robot"]), m["width"], m["height"])
     P_cam, valid = {}, {}
@@ -186,7 +310,6 @@ def st_retarget(job):
         if v.any():
             z = P_cam[s][v, 0, 2]
             job.log(f"{s}: 손목 거리 {np.median(z):.2f} m (범위 {z.min():.2f}~{z.max():.2f})")
-    traj = C.fixed_trajectory(n)
     T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=c["camera_pitch"])
     if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
         pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
@@ -242,7 +365,8 @@ def st_render(job):
     job.log(f"결과: output/robot.mp4 ({len(out)} 프레임, {codec})")
 
 
-FUNCS = {"ingest": st_ingest, "hands": st_hands, "mask": st_mask, "inpaint": st_inpaint, "retarget": st_retarget,
+FUNCS = {"ingest": st_ingest, "hands": st_hands, "mask": st_mask, "inpaint": st_inpaint, "camera": st_camera,
+         "retarget": st_retarget,
          "render": st_render}
 
 

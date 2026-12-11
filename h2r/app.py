@@ -253,6 +253,25 @@ try:
     import os; item("gl", "화면 없이 렌더링 (MuJoCo " + os.environ.get("MUJOCO_GL", "") + ")", True, "ok")
 except Exception as e:
     item("gl", "화면 없이 렌더링", False, str(e)[:200], hint="sudo apt-get install -y libegl1 libgles2  (또는 MUJOCO_GL=osmesa + libosmesa6)")
+# ---- GPU stages (optional)
+try:
+    import torch
+    if torch.cuda.is_available():
+        p = torch.cuda.get_device_properties(0)
+        item("cuda", "CUDA GPU", True, f"{p.name}, {p.total_memory / 2**30:.0f} GB, torch {torch.__version__}", "optional")
+    else:
+        item("cuda", "CUDA GPU", False, f"torch {torch.__version__}, GPU 안 보임", "optional", "nvidia-smi 확인, CUDA판 torch 설치 (scripts/setup_gpu.sh)")
+except Exception as e:
+    item("cuda", "CUDA GPU", False, "torch 미설치", "optional", "bash scripts/setup_gpu.sh")
+from h2r.gpu import sam2_mask, vace_inpaint, da3_camera
+for k, label, f in [("sam2", "SAM2 손 마스크", lambda: sam2_mask.available()),
+                    ("vace", "VACE 손 지우기", vace_inpaint.available),
+                    ("da3", "DA3 카메라 움직임", da3_camera.available)]:
+    try:
+        ok, why = f()
+    except Exception as e:
+        ok, why = False, str(e)[:200]
+    item(k, label, ok, why, "optional", "" if ok else "bash scripts/setup_gpu.sh")
 print(json.dumps(res))
 """
         env = dict(os.environ, MUJOCO_GL=os.environ.get("MUJOCO_GL", "egl"))

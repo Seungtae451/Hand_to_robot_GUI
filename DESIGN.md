@@ -51,10 +51,28 @@ SIGTERM → SIGKILL). Dataset building runs in a thread.
   (head camera, 183 frames 640×480, Apache-2.0): ~1 min, right wrist error 34 mm, fingertips ~55 mm.
 - `setup.sh` from a clean copy.
 
+## GPU stages (h2r/gpu)
+- Same venv as the CPU app; installed by `scripts/setup_gpu.sh`. The three projects go in with `--no-deps` and
+  `shims.install()` puts stand-ins in `sys.modules` for the modules they import but we never call (cv2 → Pillow resize,
+  easydict, evo, open3d, ...). A meta-path finder turns any submodule of a stub into a stub too.
+- Each stage has `available()`; `run.choose()` resolves `auto` (GPU method only with CUDA + weights, else CPU method,
+  reason logged). An explicit GPU choice that cannot run is an error.
+- `sam2_mask`: MediaPipe points as prompts (key frames every 15 frames + re-appearances, other hand as a negative
+  point), propagate forward and backward, union with a thin keypoint mask.
+- `vace_inpaint`: Wan's `WanVace.generate` is fed tensors directly (bypassing its file-based `prepare_source`), 81-frame
+  chunks with 8 known overlap frames, ~480×832 model resolution, masked area pasted back feathered. `flash_attention`
+  is replaced by SDPA when flash-attn is missing (`shims.patch_wan_attention`).
+- `da3_camera` (stage `camera`, between inpaint and retarget): DA3-BASE on ≤48 key frames of the original video, poses
+  slerp-interpolated, scale = median(hand metric depth / DA3 depth) at the hand points, then corrected by DA3's focal
+  length. Writes `work/camera.npz` (traj, K) which retarget uses instead of the fixed trajectory / guessed K.
+- `scripts/gpu_selfcheck.py`: synthetic clip checks (SAM2 IoU, VACE colour change, DA3 pan direction), optional full run
+  on a user clip, report to `selfcheck_report.txt`.
+- Tested here only on CPU: imports with stubs, SAM2 and DA3 with untrained weights (`H2R_RANDOM_WEIGHTS=1`) through the
+  whole pipeline, a tiny random VaceWanModel forward with the SDPA patch, VACE chunking/paste-back with a fake model.
+
 ## Open items
-1. VACE + Wan2.1-VACE-1.3B inpainting for moving cameras (its repo's requirements pull imageio-ffmpeg, decord and
-   opencv; plan: call the model classes with our own PyAV I/O in a separate env).
-2. DA3-BASE camera poses for head cameras; DA3METRIC depth for scale and robot-behind-object occlusion.
-3. SAM2 masks.
+1. Run `gpu_selfcheck.py` on the owner's RTX 6000 (no remote access; owner runs it).
+2. DA3METRIC depth for robot-behind-object occlusion.
+3. Owner's OK for tqdm / certifi (MPL-2.0) and the NVIDIA CUDA runtime in the GPU venv.
 4. Real RB-Y1 head-camera extrinsics and DG-5F mount yaw.
 5. LGPL-only PyAV wheel (pending the owner's choice).

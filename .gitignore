@@ -7,3 +7,8 @@ datasets/
 cache/
 models/*.task
 *.part
+models/sam2/
+models/DA3-BASE/
+models/Wan2.1-VACE-1.3B/
+selfcheck_report.txt
+selfcheck_vace.png
