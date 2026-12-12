@@ -37,7 +37,9 @@ DEFAULTS = {
     "vace_steps": 25, "vace_prompt": "",
     "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
     "hand_length_cm": None,     # the person's wrist-to-middle-fingertip length; None = MediaPipe's average hand
-    "contact_refine": True,     # refine arm + fingers together so fingertips and thumb pinches match the human
+    "contact_refine": True,
+    "joint_smooth_s": 0.3,
+    "occlusion": "auto",        # auto | depth | off: hide robot parts that are behind objects (DA3 depth, GPU)      # joint-space smoothing window (s) before the final fingertip pass; 0 = off     # refine arm + fingers together so fingertips and thumb pinches match the human
     "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
                                 # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
 }
@@ -367,7 +369,8 @@ def st_retarget(job):
         T0, cost = refine_camera(rm, T0, P_cam, valid, traj, search=search, progress=lambda x: job.progress(0.3 * x))
         job.log(f"카메라 위치 자동 보정: {np.round(T0[:3, 3], 3).tolist()} (팔 오차 {cost * 1000:.0f} mm)")
     Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
-    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]))
+    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]),
+                         smooth_win=(int(round(c["joint_smooth_s"] * fps)) | 1) if c["joint_smooth_s"] else 0)
     for s, e in res["err"].items():
         if valid[s].any():
             job.log(f"{s}: 손목 위치 오차 평균 {np.nanmean(e['pos']) * 1000:.0f} mm, 방향 {np.degrees(np.nanmean(e['rot'])):.0f}°, "
@@ -376,9 +379,38 @@ def st_retarget(job):
             pin = e["pinch"][np.isfinite(e["pinch"])]
             job.log(f"{s}: 손끝 실제 위치 오차 {np.nanmean(e['tip_abs']) * 1000:.0f} mm, 엄지 집기 {int((t > 0).sum())}프레임"
                     + (f" (집기 거리 오차 {pin.mean() * 1000:.0f} mm)" if len(pin) else ""))
+    if n > 2:
+        job.log(f"관절 떨림 (평균 각가속도): {np.abs(np.diff(res['q'], 2, axis=0)).mean() * fps * fps:.0f} rad/s²")
     np.savez_compressed(job.work / "retarget.npz", q=res["q"], names=np.array(res["names"]), T0=T0, traj=traj, K=K,
                         **{f"err_{s}_{k}": v for s, e in res["err"].items() for k, v in e.items()},
-                        **{f"valid_{s}": v for s, v in valid.items()})
+                        **{f"valid_{s}": v for s, v in valid.items()},
+                        **{f"pcam_{s}": P_cam[s].astype(np.float32) for s in P_cam})
+
+
+def _scene_depth(job, clean, z):
+    """Metric scene depth per frame for occlusion, or None (off / not available)."""
+    from ..gpu import da3_camera
+    from . import hands as H
+
+    if not any(f"pcam_{s}" in z for s in ("right", "left")):
+        return None
+    method = choose(job, "occlusion", "depth", "off", da3_camera.available)
+    if method == "off":
+        return None
+    n = len(clean)
+    hs = H.load(job.work / "hands.npz")
+    px = np.full((n, 2 * len(HAND_KP), 2), np.nan)
+    zz = np.full((n, 2 * len(HAND_KP)), np.nan)
+    for j, s in enumerate(("right", "left")):
+        if f"pcam_{s}" not in z:
+            continue
+        v = z[f"valid_{s}"] & hs[s]["valid"][:len(z[f"valid_{s}"])]
+        sl = slice(j * len(HAND_KP), (j + 1) * len(HAND_KP))
+        for i in np.nonzero(v[:n])[0]:
+            px[i, sl] = hs[s]["px"][i][HAND_KP]
+            zz[i, sl] = z[f"pcam_{s}"][i][HAND_KP, 2]
+    return da3_camera.scene_depth(job.frames()[:n], clean, px, zz, progress=lambda x: job.progress(0.5 * x),
+                                  log=job.log)
 
 
 def st_render(job):
@@ -394,13 +426,21 @@ def st_render(job):
     clean = clean[:m["n"]]
     hide = ["link_head_0", "link_head_1", "link_head_2", "link_torso_5"] if c["camera_preset"] == "head" else []
     comp = Compositor(rm, m["width"], m["height"], hide=hide)
+    depth = _scene_depth(job, clean, z)
+    hidden_px = 0
     out = []
     for i, bg in enumerate(clean):
         rgb, mask = comp.render(z["q"][i], names, z["T0"] @ z["traj"][i], z["K"])
+        if depth is not None and depth[i] is not None:
+            m2 = comp.occlude(mask, comp.render_depth(), depth[i])
+            hidden_px += int(mask.sum() - m2.sum())
+            mask = m2
         out.append(comp.composite(bg, rgb, mask))
         if i % 10 == 0 or i == len(clean) - 1:
             job.progress((i + 1) / len(clean))
     comp.close()
+    if depth is not None:
+        job.log(f"가림 처리: 물체 뒤로 숨은 로봇 화소 프레임당 평균 {hidden_px / max(1, len(out)):.0f}개")
     codec = write_video(job.out / "robot.mp4", out, m["fps"])
     q = z["q"][: len(out)]
     action = np.vstack([q[1:], q[-1:]])  # absolute joint targets: the next frame's state

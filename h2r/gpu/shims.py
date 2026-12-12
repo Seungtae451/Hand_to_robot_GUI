@@ -173,7 +173,12 @@ def install():
     """Install stubs for the modules listed here that are not installed. Safe to call many times."""
     if not any(isinstance(f, _StubFinder) for f in sys.meta_path):
         sys.meta_path.insert(0, _StubFinder())
-    if not _have("cv2"):
+    cv2 = sys.modules.get("cv2")
+    if cv2 is not None and getattr(cv2, "__file__", None) is None:   # a stub (e.g. from hands.py): complete it
+        for k, v in _cv2_attrs().items():
+            if not hasattr(cv2, k) or isinstance(getattr(cv2, k, None), _Missing):
+                setattr(cv2, k, v)
+    elif not _have("cv2"):
         _stub("cv2", **_cv2_attrs())
     if not _have("easydict"):
         _stub("easydict", EasyDict=EasyDict)

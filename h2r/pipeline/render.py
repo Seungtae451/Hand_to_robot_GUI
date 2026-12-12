@@ -22,6 +22,14 @@ class Compositor:
                 rm.model.geom_group[g] = 5
         self.opt.geomgroup[5] = 0
 
+    def render_depth(self):
+        """Depth (metres along the camera axis) of the scene set up by the last render()."""
+        self.r.enable_depth_rendering()
+        self.r.update_scene(self.rm.data, camera=self.rm.cam_id, scene_option=self.opt)
+        d = self.r.render().copy()
+        self.r.disable_depth_rendering()
+        return d
+
     def render(self, q, names, T_world_cam, K):
         rm = self.rm
         rm.set(names, q)
@@ -43,6 +51,17 @@ class Compositor:
         a = gaussian_filter(mask.astype(np.float32), edge)
         a = a[..., None]
         return (bg * (1 - a) + rgb * a).astype(np.uint8)
+
+    @staticmethod
+    def occlude(mask, robot_depth, scene_depth, margin=0.03):
+        """Robot pixels behind the scene (scene closer by more than `margin` metres) are removed from the mask."""
+        if scene_depth is None:
+            return mask
+        from scipy.ndimage import binary_opening
+
+        hidden = mask & np.isfinite(scene_depth) & (scene_depth + margin < robot_depth)
+        hidden = binary_opening(hidden, iterations=1)  # ignore single-pixel depth noise
+        return mask & ~hidden
 
     def close(self):
         self.r.close()

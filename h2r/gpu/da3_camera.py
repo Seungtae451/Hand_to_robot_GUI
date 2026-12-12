@@ -126,3 +126,58 @@ def download():
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     snapshot_download(HF_REPO, local_dir=str(MODEL_DIR))
     return Path(MODEL_DIR)
+
+
+def scene_depth(frames, clean, hand_px, hand_z, chunk=12, process_res=504, device=None, progress=None, log=print,
+                model_dir=None):
+    """Metric depth of the hand-free scene for every frame (for robot-behind-object occlusion).
+
+    Each chunk sends the original frames and the matching hand-free frames to DA3 together, so both get the same
+    (unknown) scale. That scale is fixed per chunk with the hand points: hand_px (N, k, 2) pixels and hand_z (N, k)
+    metres in the robot's camera frame (after hand-size / ray scaling), NaN where unseen. Chunks without a hand reuse
+    the last scale. Returns float32 (N, H, W) metres, or None for frames that could not be scaled.
+    """
+    from . import shims
+
+    shims.install()
+    import torch
+    import torch.nn.functional as F
+    from depth_anything_3.api import DepthAnything3
+
+    from .sam2_mask import random_weights
+
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    if model_dir == "random" or (model_dir is None and random_weights()):
+        model = DepthAnything3(model_name="da3-base").to(device)
+    else:
+        model = DepthAnything3.from_pretrained(str(model_dir or MODEL_DIR)).to(device)
+    model.eval()
+    n = len(frames)
+    h, w = frames[0].shape[:2]
+    out = [None] * n
+    scale = None
+    log(f"DA3-BASE 깊이 ({device}): {n} 프레임, 구간 {chunk}")
+    for s in range(0, n, chunk):
+        idx = list(range(s, min(n, s + chunk)))
+        pred = model.inference([frames[i] for i in idx] + [clean[i] for i in idx], process_res=process_res)
+        d = torch.from_numpy(np.asarray(pred.depth, dtype=np.float32))[:, None]
+        d = F.interpolate(d, size=(h, w), mode="bilinear", align_corners=False)[:, 0].numpy()
+        d_orig, d_clean = d[:len(idx)], d[len(idx):]
+        samples = []
+        for j, i in enumerate(idx):
+            ok = np.isfinite(hand_px[i]).all(axis=1) & np.isfinite(hand_z[i]) & (hand_z[i] > 0.05)
+            for (u, v), z in zip(hand_px[i][ok], hand_z[i][ok]):
+                dd = d_orig[j, int(np.clip(v, 0, h - 1)), int(np.clip(u, 0, w - 1))]
+                if dd > 1e-6:
+                    samples.append(z / dd)
+        if len(samples) >= 3:
+            scale = float(np.median(samples))
+        if scale is not None:
+            for j, i in enumerate(idx):
+                out[i] = (d_clean[j] * scale).astype(np.float32)
+        if progress:
+            progress(min(1.0, (s + len(idx)) / n))
+    del model
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    return out

@@ -214,7 +214,8 @@ def contact_targets(p, R, loc):
     return p + loc @ R.T
 
 
-def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True, contact=True):
+def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True, contact=True,
+                   smooth_win=9):
     """P_world: side -> (N,21,3) keypoints in the robot base frame; valid: side -> (N,) bool.
 
     Returns dict with q (N, len(state_joints)), names, per-side errors.
@@ -234,6 +235,7 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             scales[s] = S.size / max(float(np.median(hs)), 1e-3)
     qs = np.zeros((n, len(names)))
     err = {s: {k: np.full(n, np.nan) for k in ("pos", "rot", "tip", "tip_abs", "pinch", "touch")} for s in rt.sides}
+    targets = {s: {} for s in rt.sides}
     for s, S in rt.sides.items():  # seed: solve the first valid frame with more iterations
         v = valid.get(s)
         if v is not None and v.any():
@@ -251,6 +253,7 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             ep, er = rt.solve_arm(s, p, R)
             et = rt.solve_fingers(s, loc)
             kp_t = contact_targets(p, R, loc)
+            targets[s][i] = (p, R, kp_t)
             if contact:
                 rt.solve_contact(s, p, R, kp_t)
                 S = rt.sides[s]
@@ -261,7 +264,30 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
         qs[i] = rm.get(names)
         if progress and (i % 10 == 0 or i == n - 1):
             progress((i + 1) / n)
+    if contact and smooth_win and smooth_win >= 5 and n > smooth_win:
+        qs = _smooth_and_refine(rt, qs, names, targets, err, smooth_win)
     return {"q": qs, "names": names, "err": err, "scales": scales}
+
+
+def _smooth_and_refine(rt, qs, names, targets, err, win, iters=3):
+    """Second pass against MediaPipe jitter: smooth every joint over time (Savitzky-Golay, `win` frames), then a few
+    contact iterations per frame from the smoothed pose pull the fingertips back onto their targets. On the test
+    clips this halves joint acceleration at the same fingertip error."""
+    from scipy.signal import savgol_filter
+
+    rm = rt.rm
+    qs = savgol_filter(qs, win | 1, 2, axis=0)
+    for s, S in rt.sides.items():
+        cols = [names.index(j) for j in S.arm + S.hand]
+        for i, (p, R, kp_t) in targets[s].items():
+            rm.set(names, qs[i])
+            rt.solve_contact(s, p, R, kp_t, iters=iters)
+            qs[i, cols] = rm.get(S.arm + S.hand)
+            pp, RR = S.frame_pose(rm)
+            err[s]["pos"][i] = float(np.linalg.norm(p - pp))
+            err[s]["rot"][i] = float(np.linalg.norm(rot_log(R @ RR.T)))
+            err[s]["tip_abs"][i], err[s]["pinch"][i], err[s]["touch"][i] = contact_metrics(rm, S, kp_t)
+    return qs
 
 
 def placement_cost(rm: RobotModel, P_world: dict, valid: dict, frames_idx):

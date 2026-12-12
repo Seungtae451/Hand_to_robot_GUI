@@ -192,7 +192,7 @@ def run_video(video, preset, seconds, skip_vace):
     src = Path(video).expanduser().resolve()
     shutil.copy2(src, d / "input" / ("source" + src.suffix.lower()))
     cfg = {"name": d.name, "camera_preset": preset, "end": seconds, "mask_method": "sam2",
-           "inpaint": "plate" if skip_vace else "vace", "camera_method": "da3" if preset == "head" else "fixed",
+           "inpaint": "plate" if skip_vace else "vace", "camera_method": "da3" if preset == "head" else "fixed", "occlusion": "depth",
            "task": "self-check"}
     (d / "config.json").write_text(json.dumps(cfg, indent=1))
     out(f"\nfull pipeline on {src.name} (first {seconds:g}s, preset {preset}) -> {d.relative_to(ROOT)}")
@@ -201,7 +201,7 @@ def run_video(video, preset, seconds, skip_vace):
     log = (d / "log.txt").read_text() if (d / "log.txt").is_file() else ""
     for line in log.splitlines():
         if "✓" in line or "!!" in line or "오류" in line or "error" in line.lower() or "오차" in line \
-                or "방식" in line or "DA3" in line or "VACE" in line or "SAM2" in line:
+                or "방식" in line or "가림" in line or "떨림" in line or "DA3" in line or "VACE" in line or "SAM2" in line:
             out("    " + line)
     if p.returncode != 0:
         out("!!  pipeline failed:\n    " + (p.stderr or p.stdout)[-3000:].replace("\n", "\n    "))

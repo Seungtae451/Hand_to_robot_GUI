@@ -171,6 +171,7 @@ video,.pv img{display:block;width:100%;max-height:34vh;background:#000;border-ra
       <div class="f"><span>손 마스크</span><select id="mask_method"><option value="auto">자동 (GPU면 SAM2)</option><option value="sam2">SAM2 (GPU)</option><option value="keypoints">키포인트 (CPU)</option></select></div>
       <div class="f"><span>손 지우기</span><select id="inpaint"><option value="auto">자동 (GPU면 VACE)</option><option value="vace">VACE (GPU)</option><option value="plate">배경 중앙값 (CPU, 고정 카메라)</option></select></div>
       <div class="f"><span>카메라 움직임</span><select id="camera_method"><option value="auto">자동 (머리 착용이면 DA3)</option><option value="da3">DA3로 추정 (GPU)</option><option value="fixed">고정</option></select></div>
+      <div class="f"><span>가림 처리</span><select id="occlusion"><option value="auto">자동 (GPU면 DA3 깊이)</option><option value="depth">DA3 깊이 (GPU)</option><option value="off">끔</option></select></div>
       <div class="f"><span>SAM2 크기</span><select id="sam2_size"><option>tiny</option><option>small</option><option>base_plus</option><option>large</option></select></div>
       <div class="f"><span>VACE 스텝 (많을수록 느리고 깨끗)</span><input id="vace_steps" type="number" step="5" min="5" max="50"></div>
       <div class="f"><span>내 손 길이 (cm, 손목~가운뎃손가락 끝)</span><input id="hand_length_cm" type="number" step="0.5" placeholder="모르면 비움"></div>
@@ -232,7 +233,7 @@ async function load(){S=await api('/api/state');render();}
 function render(){
  if(!$('#robot').options.length){const d=S.defaults;opts($('#robot'),S.robots,d.robot);opts($('#preset'),S.presets,d.camera_preset);
   $('#hfov').value=d.hfov;$('#fps').value=d.fps;$('#max_side').value=d.max_side;$('#min_conf').value=d.min_conf;$('#mask_dilate').value=d.mask_dilate;
-  for(const k of ['mask_method','inpaint','camera_method','sam2_size','vace_steps'])$('#'+k).value=d[k];
+  for(const k of ['mask_method','inpaint','camera_method','occlusion','sam2_size','vace_steps'])$('#'+k).value=d[k];
   $('#ray_scale').value=d.ray_scale??'auto';$('#contact_refine').checked=d.contact_refine!==false;
   $('#auto_place').checked=d.auto_place;$('#enhance').checked=d.enhance;$('#mirrored').checked=d.mirrored;}
  renderJobs();renderChecks();renderDatasets();
@@ -289,7 +290,7 @@ $('#startbtn').onclick=async()=>{
  const req={video:pending.path,name:$('#name').value.trim(),robot:$('#robot').value,camera_preset:$('#preset').value,
   camera_pitch:num('#pitch'),hfov:num('#hfov')??70,fx:num('#fx'),task:$('#task').value.trim(),fps:num('#fps')??30,max_side:num('#max_side')??640,
   min_conf:num('#min_conf')??0.3,start:num('#start_s')??0,end:num('#end_s'),mask_dilate:num('#mask_dilate')??8,
-  mask_method:$('#mask_method').value,inpaint:$('#inpaint').value,camera_method:$('#camera_method').value,sam2_size:$('#sam2_size').value,vace_steps:num('#vace_steps')??25,
+  mask_method:$('#mask_method').value,inpaint:$('#inpaint').value,camera_method:$('#camera_method').value,occlusion:$('#occlusion').value,sam2_size:$('#sam2_size').value,vace_steps:num('#vace_steps')??25,
   hand_length_cm:num('#hand_length_cm'),contact_refine:$('#contact_refine').checked,ray_scale:($('#ray_scale').value.trim()==='' || $('#ray_scale').value.trim()==='auto')?'auto':Number($('#ray_scale').value),
   auto_place:$('#auto_place').checked,enhance:$('#enhance').checked,mirrored:$('#mirrored').checked,start_now:true};
  $('#startbtn').disabled=true;
