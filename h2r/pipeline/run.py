@@ -36,6 +36,9 @@ DEFAULTS = {
     "inpaint": "auto",          # auto | vace | plate
     "vace_steps": 25, "vace_prompt": "",
     "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
+    "hand_length_cm": None,     # the person's wrist-to-middle-fingertip length; None = MediaPipe's average hand
+    "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
+                                # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
 }
 
 
@@ -283,6 +286,44 @@ def load_camera(job, n, K):
     return z["traj"][:n], z["K"]
 
 
+MIDDLE_CHAIN = [0, 9, 10, 11, 12]
+
+
+def _rescale_hands(job, rm, P_cam, valid):
+    """Scale the lifted hands about the camera centre (the image stays exactly the same):
+    1) to the person's real hand length, 2) by the ray scale k, so the robot hand covers the human hand's pixels
+    and the robot's arms work at a robot-like distance instead of 25-40 cm in front of the camera."""
+    from .retarget import Retargeter
+
+    c = job.cfg
+    sides = [s for s in P_cam if valid[s].any()]
+    if not sides:
+        return
+    if c["hand_length_cm"]:
+        for s in sides:
+            P = P_cam[s][valid[s]]
+            L = float(np.median(np.linalg.norm(np.diff(P[:, MIDDLE_CHAIN], axis=1), axis=2).sum(axis=1)))
+            f = float(c["hand_length_cm"]) / 100.0 / max(L, 1e-3)
+            P_cam[s] *= f
+            job.log(f"{s}: 손 길이 {L * 100:.1f} cm (MediaPipe 평균 손) → {float(c['hand_length_cm']):.1f} cm, 거리 ×{f:.2f}")
+    k = c["ray_scale"]
+    if k in (None, "", "auto"):
+        if c["camera_preset"] != "head":
+            return
+        rt = Retargeter(rm)
+        robot = np.mean([rt.sides[s].size for s in sides])
+        human = float(np.median(np.concatenate(
+            [np.linalg.norm(P_cam[s][valid[s], 9] - P_cam[s][valid[s], 0], axis=1) for s in sides])))
+        k = robot / max(human, 1e-3)
+    k = float(k)
+    if abs(k - 1) < 1e-3:
+        return
+    for s in P_cam:
+        P_cam[s] *= k
+    z = np.concatenate([P_cam[s][valid[s], 0, 2] for s in sides])
+    job.log(f"광선 스케일 ×{k:.2f}: 로봇 손이 화면에서 사람 손 크기로 보이게 손 거리를 {np.median(z):.2f} m로 옮김")
+
+
 def st_retarget(job):
     from . import camera as C
     from . import hands as H
@@ -310,6 +351,7 @@ def st_retarget(job):
         if v.any():
             z = P_cam[s][v, 0, 2]
             job.log(f"{s}: 손목 거리 {np.median(z):.2f} m (범위 {z.min():.2f}~{z.max():.2f})")
+    _rescale_hands(job, rm, P_cam, valid)
     T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=c["camera_pitch"])
     if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
         pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
