@@ -51,6 +51,23 @@ def _dls(J, e, lam):
     return J.T @ np.linalg.solve(JJ + lam * lam * np.eye(len(JJ)), e)
 
 
+def _dls_limits(J, e, lam, q, lim, passes=3):
+    """DLS step that drops joints sitting at a limit and pushing into it, then re-solves with the rest, so one
+    blocked joint does not stall the whole chain (plain clipping does)."""
+    free = np.ones(J.shape[1], bool)
+    dq = np.zeros(J.shape[1])
+    for _ in range(passes):
+        dq = np.zeros(J.shape[1])
+        dq[free] = _dls(J[:, free], e, lam)
+        blocked = ((q <= lim[:, 0] + 1e-6) & (dq < 0)) | ((q >= lim[:, 1] - 1e-6) & (dq > 0))
+        if not (blocked & free).any():
+            break
+        free &= ~blocked
+        if not free.any():
+            break
+    return dq
+
+
 class Retargeter:
     def __init__(self, rm: RobotModel):
         self.rm = rm
@@ -70,13 +87,59 @@ class Retargeter:
             jp, _ = rm.jac(S.frame_body["wrist"])
             _, jr = rm.jac(S.palm)
             J = np.vstack([jp[:, S.arm_dofs], w_rot * jr[:, S.arm_dofs]])
-            dq = _dls(J, np.concatenate([ep, w_rot * er]), lam)
+            dq = _dls_limits(J, np.concatenate([ep, w_rot * er]), lam, q, S.arm_lim)
             dq = np.clip(dq, -0.25, 0.25)
             q = np.clip(q + dq, S.arm_lim[:, 0], S.arm_lim[:, 1])
             rm.set(S.arm, q)
         rm.forward()
         p, R = S.frame_pose(rm)
         return float(np.linalg.norm(p_t - p)), float(np.linalg.norm(rot_log(R_t @ R.T)))
+
+    # ---- arm + fingers together, fingertips first
+    def solve_contact(self, side, p_t, R_t, kp_t, iters=40, lam=0.02, w_tip=1.0, w_mid=0.25, w_pinch=2.0,
+                      w_wrist=0.3, w_rot=0.15):
+        """Refine all 27 joints of one side so the fingertips land where the (robot-scaled) human fingertips are.
+        Tasks, by weight: fingertip world positions; thumb-to-finger vectors for pairs that touch in the human hand
+        (weight grows as they close, so pinches and touches are kept); the other finger joints; and a weak pull to
+        the wrist pose so the arm stays where the human arm is."""
+        rm, S = self.rm, self.sides[side]
+        dofs = np.concatenate([S.arm_dofs, S.hand_dofs])
+        names = S.arm + S.hand
+        lim = np.vstack([S.arm_lim, S.hand_lim])
+        q = rm.get(names)
+        tr = _kp_rows(S, TIP_K)
+        w_kp = np.full(len(S.kp_body), w_mid)
+        w_kp[tr] = w_tip * np.array(TIP_W)
+        pairs = []
+        for r in tr[1:]:
+            dh = np.linalg.norm(kp_t[tr[0]] - kp_t[r])
+            if dh < 2 * PINCH_NEAR:
+                pairs.append((r, w_pinch * float(np.clip(2 - dh / PINCH_NEAR, 0, 1))))
+        for _ in range(iters):
+            rm.forward()
+            cur = _robot_kp(rm, S)
+            rows_J, rows_e = [], []
+            Jk = []
+            for k, b in enumerate(S.kp_body):
+                jp, _ = rm.jac(b)
+                Jk.append(jp[:, dofs])
+                rows_J.append(w_kp[k] * Jk[-1])
+                rows_e.append(w_kp[k] * (kp_t[k] - cur[k]))
+            for r, w in pairs:  # relative thumb -> finger vector
+                rows_J.append(w * (Jk[r] - Jk[tr[0]]))
+                rows_e.append(w * ((kp_t[r] - kp_t[tr[0]]) - (cur[r] - cur[tr[0]])))
+            p, R = S.frame_pose(rm)
+            jp, _ = rm.jac(S.frame_body["wrist"])
+            _, jr = rm.jac(S.palm)
+            rows_J += [w_wrist * jp[:, dofs], w_rot * jr[:, dofs]]
+            rows_e += [w_wrist * (p_t - p), w_rot * rot_log(R_t @ R.T)]
+            J, e = np.vstack(rows_J), np.concatenate(rows_e)
+            if np.abs(e).max() < 3e-4:
+                break
+            dq = _dls_limits(J, e, lam, q, lim)
+            q = np.clip(q + np.clip(dq, -0.2, 0.2), lim[:, 0], lim[:, 1])
+            rm.set(names, q)
+        rm.forward()
 
     # ---- fingers
     def solve_fingers(self, side, local_t, iters=40, lam=0.01):
@@ -96,7 +159,7 @@ class Retargeter:
             for k, b in enumerate(S.kp_body):
                 jp, _ = rm.jac(b)
                 J[3 * k:3 * k + 3] = R.T @ jp[:, S.hand_dofs]
-            dq = _dls(W[:, None] * J, W * e, lam)
+            dq = _dls_limits(W[:, None] * J, W * e, lam, q, S.hand_lim)
             dq = np.clip(dq, -0.3, 0.3)
             q = np.clip(q + dq, S.hand_lim[:, 0], S.hand_lim[:, 1])
             rm.set(S.hand, q)
@@ -106,6 +169,34 @@ class Retargeter:
         cur = np.array([R.T @ (rm.data.xpos[b] - o) for b in S.kp_body])
         tips = [i for i, k in enumerate(S.kp_idx) if k in FINGER_W]
         return float(np.linalg.norm(local_t[tips] - cur[tips], axis=1).mean())
+
+
+TIP_K = [4, 8, 12, 16, 20]          # thumb, index, middle, ring, little fingertips (MediaPipe ids)
+TIP_W = [1.2, 1.0, 1.0, 0.6, 0.3]   # contact priority: thumb, index, middle first (the DG-5F little finger sits
+                                    # lower on the palm than a human one and often cannot reach the same point)
+PINCH_NEAR = 0.04                   # thumb-to-fingertip distance (robot-scaled metres) treated as a touch
+
+
+def _kp_rows(S, ks):
+    return [int(np.nonzero(S.kp_idx == k)[0][0]) for k in ks]
+
+
+def _robot_kp(rm, S):
+    return np.array([rm.data.xpos[b] for b in S.kp_body])
+
+
+def contact_metrics(rm, S, kp_t):
+    """kp_t: (15,3) world targets (DG5F_KEYPOINTS order). Returns (mean fingertip error, mean pinch-distance error
+    over thumb-finger pairs that touch in the human hand (nan if none), number of touching pairs)."""
+    cur = _robot_kp(rm, S)
+    tr = _kp_rows(S, TIP_K)
+    tip = float(np.linalg.norm(cur[tr] - kp_t[tr], axis=1).mean())
+    errs = []
+    for r in tr[1:]:
+        dh = np.linalg.norm(kp_t[tr[0]] - kp_t[r])
+        if dh < PINCH_NEAR:
+            errs.append(abs(np.linalg.norm(cur[tr[0]] - cur[r]) - dh))
+    return tip, (float(np.mean(errs)) if errs else np.nan), len(errs)
 
 
 def human_targets(P, scale):
@@ -118,7 +209,12 @@ def human_targets(P, scale):
 REST = {"right_arm_1": -0.15, "left_arm_1": 0.15}
 
 
-def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True):
+def contact_targets(p, R, loc):
+    """World positions of the scaled human finger keypoints (wrist + hand frame)."""
+    return p + loc @ R.T
+
+
+def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True, contact=True):
     """P_world: side -> (N,21,3) keypoints in the robot base frame; valid: side -> (N,) bool.
 
     Returns dict with q (N, len(state_joints)), names, per-side errors.
@@ -137,7 +233,7 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             hs = np.linalg.norm(P_world[s][v, 9] - P_world[s][v, 0], axis=1)
             scales[s] = S.size / max(float(np.median(hs)), 1e-3)
     qs = np.zeros((n, len(names)))
-    err = {s: {"pos": np.full(n, np.nan), "rot": np.full(n, np.nan), "tip": np.full(n, np.nan)} for s in rt.sides}
+    err = {s: {k: np.full(n, np.nan) for k in ("pos", "rot", "tip", "tip_abs", "pinch", "touch")} for s in rt.sides}
     for s, S in rt.sides.items():  # seed: solve the first valid frame with more iterations
         v = valid.get(s)
         if v is not None and v.any():
@@ -154,7 +250,14 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             p, R, loc = human_targets(P_world[s][i], scales[s])
             ep, er = rt.solve_arm(s, p, R)
             et = rt.solve_fingers(s, loc)
+            kp_t = contact_targets(p, R, loc)
+            if contact:
+                rt.solve_contact(s, p, R, kp_t)
+                S = rt.sides[s]
+                pp, RR = S.frame_pose(rm)
+                ep, er = float(np.linalg.norm(p - pp)), float(np.linalg.norm(rot_log(R @ RR.T)))
             err[s]["pos"][i], err[s]["rot"][i], err[s]["tip"][i] = ep, er, et
+            err[s]["tip_abs"][i], err[s]["pinch"][i], err[s]["touch"][i] = contact_metrics(rm, rt.sides[s], kp_t)
         qs[i] = rm.get(names)
         if progress and (i % 10 == 0 or i == n - 1):
             progress((i + 1) / n)

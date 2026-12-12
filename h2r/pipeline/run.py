@@ -37,6 +37,7 @@ DEFAULTS = {
     "vace_steps": 25, "vace_prompt": "",
     "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
     "hand_length_cm": None,     # the person's wrist-to-middle-fingertip length; None = MediaPipe's average hand
+    "contact_refine": True,     # refine arm + fingers together so fingertips and thumb pinches match the human
     "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
                                 # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
 }
@@ -287,6 +288,7 @@ def load_camera(job, n, K):
 
 
 MIDDLE_CHAIN = [0, 9, 10, 11, 12]
+RAY_MAX_DIST = 0.5   # auto ray scale: median wrist distance from the head camera at most this (RB-Y1 reach)
 
 
 def _rescale_hands(job, rm, P_cam, valid):
@@ -315,6 +317,10 @@ def _rescale_hands(job, rm, P_cam, valid):
         human = float(np.median(np.concatenate(
             [np.linalg.norm(P_cam[s][valid[s], 9] - P_cam[s][valid[s], 0], axis=1) for s in sides])))
         k = robot / max(human, 1e-3)
+        z0 = float(np.median(np.concatenate([P_cam[s][valid[s], 0, 2] for s in sides])))
+        if k * z0 > RAY_MAX_DIST:  # keep the hands within what the robot arms can reach from the head camera
+            job.log(f"광선 스케일 ×{k:.2f}이면 손이 {k * z0:.2f} m로 팔이 닿지 않아 {RAY_MAX_DIST:.2f} m까지로 줄입니다.")
+            k = max(1.0, RAY_MAX_DIST / max(z0, 1e-3))
     k = float(k)
     if abs(k - 1) < 1e-3:
         return
@@ -361,11 +367,15 @@ def st_retarget(job):
         T0, cost = refine_camera(rm, T0, P_cam, valid, traj, search=search, progress=lambda x: job.progress(0.3 * x))
         job.log(f"카메라 위치 자동 보정: {np.round(T0[:3, 3], 3).tolist()} (팔 오차 {cost * 1000:.0f} mm)")
     Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
-    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x))
+    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]))
     for s, e in res["err"].items():
         if valid[s].any():
             job.log(f"{s}: 손목 위치 오차 평균 {np.nanmean(e['pos']) * 1000:.0f} mm, 방향 {np.degrees(np.nanmean(e['rot'])):.0f}°, "
                     f"손끝 {np.nanmean(e['tip']) * 1000:.0f} mm")
+            t = e["touch"][valid[s]]
+            pin = e["pinch"][np.isfinite(e["pinch"])]
+            job.log(f"{s}: 손끝 실제 위치 오차 {np.nanmean(e['tip_abs']) * 1000:.0f} mm, 엄지 집기 {int((t > 0).sum())}프레임"
+                    + (f" (집기 거리 오차 {pin.mean() * 1000:.0f} mm)" if len(pin) else ""))
     np.savez_compressed(job.work / "retarget.npz", q=res["q"], names=np.array(res["names"]), T0=T0, traj=traj, K=K,
                         **{f"err_{s}_{k}": v for s, e in res["err"].items() for k, v in e.items()},
                         **{f"valid_{s}": v for s, v in valid.items()})
@@ -403,6 +413,11 @@ def st_render(job):
         if f"err_{s}_pos" in z and np.isfinite(z[f"err_{s}_pos"]).any():
             summary[f"{s}_wrist_err_mm"] = round(float(np.nanmean(z[f"err_{s}_pos"]) * 1000), 1)
             summary[f"{s}_tip_err_mm"] = round(float(np.nanmean(z[f"err_{s}_tip"]) * 1000), 1)
+            if f"err_{s}_tip_abs" in z:
+                summary[f"{s}_fingertip_world_err_mm"] = round(float(np.nanmean(z[f"err_{s}_tip_abs"]) * 1000), 1)
+                pin = z[f"err_{s}_pinch"][np.isfinite(z[f"err_{s}_pinch"])]
+                if len(pin):
+                    summary[f"{s}_pinch_err_mm"] = round(float(pin.mean() * 1000), 1)
     (job.out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     job.log(f"결과: output/robot.mp4 ({len(out)} 프레임, {codec})")
 
