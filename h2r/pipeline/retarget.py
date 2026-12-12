@@ -21,6 +21,7 @@ class Side:
     def __init__(self, rm: RobotModel, side: str):
         p = rm.spec.arms[side]["prefix"]
         self.side = side
+        self.prefix = p
         self.arm = list(rm.spec.arms[side]["joints"])
         self.hand = rm.hand_joints(side)
         self.arm_dofs = np.array([rm.dadr[n] for n in self.arm])
@@ -37,6 +38,18 @@ class Side:
         self.C = rm.rot(self.palm).T @ Rf  # hand frame expressed in the palm frame (constant)
         fb = self.frame_body
         self.size = float(np.linalg.norm(rm.pos(fb["middle"]) - rm.pos(fb["wrist"])))
+        # per finger (1 = thumb .. 5 = little): flexion base in the hand frame and base->tip chain length (zero pose)
+        q0 = rm.get(self.hand)
+        rm.set(self.hand, np.zeros(len(self.hand)))
+        rm.forward()
+        o, Rr = rm.pos(fb["wrist"]), self.robot_frame(rm)
+        self.finger_base, self.finger_len = {}, {}
+        for f in range(1, 6):
+            chain = [rm.pos(rm.body(f"{p}l_dg_{f}_{k}")) for k in (2, 3, 4)] + [rm.pos(rm.body(f"{p}l_dg_{f}_tip"))]
+            self.finger_base[f] = (chain[0] - o) @ Rr
+            self.finger_len[f] = float(sum(np.linalg.norm(b - a) for a, b in zip(chain, chain[1:])))
+        rm.set(self.hand, q0)
+        rm.forward()
 
     def robot_frame(self, rm):
         fb = self.frame_body
@@ -97,12 +110,15 @@ class Retargeter:
 
     # ---- arm + fingers together, fingertips first
     def solve_contact(self, side, p_t, R_t, kp_t, iters=40, lam=0.02, w_tip=1.0, w_mid=0.25, w_pinch=2.0,
-                      w_wrist=0.3, w_rot=0.15):
+                      w_wrist=0.3, w_rot=0.15, kp_pinch=None, cam=None, along_ray=0.3):
         """Refine all 27 joints of one side so the fingertips land where the (robot-scaled) human fingertips are.
         Tasks, by weight: fingertip world positions; thumb-to-finger vectors for pairs that touch in the human hand
         (weight grows as they close, so pinches and touches are kept); the other finger joints; and a weak pull to
-        the wrist pose so the arm stays where the human arm is."""
+        the wrist pose so the arm stays where the human arm is.
+        kp_pinch: targets the thumb-to-finger vectors come from (default kp_t). cam: camera centre (world); when given,
+        keypoint errors along the camera ray count only `along_ray` as much, so the fit is mostly on the screen."""
         rm, S = self.rm, self.sides[side]
+        kp_pinch = kp_t if kp_pinch is None else kp_pinch
         dofs = np.concatenate([S.arm_dofs, S.hand_dofs])
         names = S.arm + S.hand
         lim = np.vstack([S.arm_lim, S.hand_lim])
@@ -111,8 +127,15 @@ class Retargeter:
         w_kp = np.full(len(S.kp_body), w_mid)
         w_kp[tr] = w_tip * np.array(TIP_W)
         pairs = []
+        proj = [np.eye(3)] * len(S.kp_body)
+        if cam is not None:
+            proj = []
+            for k in range(len(S.kp_body)):
+                u = kp_t[k] - cam
+                u = u / max(np.linalg.norm(u), 1e-6)
+                proj.append(np.eye(3) - (1 - along_ray) * np.outer(u, u))
         for r in tr[1:]:
-            dh = np.linalg.norm(kp_t[tr[0]] - kp_t[r])
+            dh = np.linalg.norm(kp_pinch[tr[0]] - kp_pinch[r])
             if dh < 2 * PINCH_NEAR:
                 pairs.append((r, w_pinch * float(np.clip(2 - dh / PINCH_NEAR, 0, 1))))
         for _ in range(iters):
@@ -123,11 +146,11 @@ class Retargeter:
             for k, b in enumerate(S.kp_body):
                 jp, _ = rm.jac(b)
                 Jk.append(jp[:, dofs])
-                rows_J.append(w_kp[k] * Jk[-1])
-                rows_e.append(w_kp[k] * (kp_t[k] - cur[k]))
+                rows_J.append(w_kp[k] * proj[k] @ Jk[-1])
+                rows_e.append(w_kp[k] * proj[k] @ (kp_t[k] - cur[k]))
             for r, w in pairs:  # relative thumb -> finger vector
                 rows_J.append(w * (Jk[r] - Jk[tr[0]]))
-                rows_e.append(w * ((kp_t[r] - kp_t[tr[0]]) - (cur[r] - cur[tr[0]])))
+                rows_e.append(w * ((kp_pinch[r] - kp_pinch[tr[0]]) - (cur[r] - cur[tr[0]])))
             p, R = S.frame_pose(rm)
             jp, _ = rm.jac(S.frame_body["wrist"])
             _, jr = rm.jac(S.palm)
@@ -209,14 +232,84 @@ def human_targets(P, scale):
 REST = {"right_arm_1": -0.15, "left_arm_1": 0.15}
 
 
+FINGER_BASE = {1: 1, 2: 5, 3: 9, 4: 13, 5: 17}   # human landmark at the robot's flexion base (_2) of each finger
+
+
+def human_finger_len(P, valid):
+    """Median base->tip chain length of each finger, (N,21,3) world points -> {finger: metres}."""
+    V = P[valid]
+    return {f: float(np.median(sum(np.linalg.norm(V[:, b + j + 1] - V[:, b + j], axis=1) for j in range(3))))
+            for f, b in FINGER_BASE.items()}
+
+
+def pose_targets(S, P, p, R, hlen):
+    """Keypoint targets that copy the shape of each human finger: the finger, relative to its own base and scaled by
+    robot finger length / human finger length, is re-attached at the robot finger's base (hand frame)."""
+    out = np.zeros((len(S.kp_body), 3))
+    for f, b in FINGER_BASE.items():
+        sf = S.finger_len[f] / max(hlen[f], 1e-3)
+        for j in range(3):
+            k = b + j + 1
+            row = int(np.nonzero(S.kp_idx == k)[0][0])
+            loc = S.finger_base[f] + ((P[k] - P[b]) @ R) * sf
+            out[row] = p + R @ loc
+    return out
+
+
+def pose_angle(rm, S, P, R_h):
+    """Mean angle (rad) between corresponding finger bones of the human (P, hand frame R_h) and the robot."""
+    Rr = S.robot_frame(rm)
+    pre = S.prefix
+    angs = []
+    for f, b in FINGER_BASE.items():
+        rb = [rm.pos(rm.body(f"{pre}l_dg_{f}_{k}")) for k in (2, 3, 4)] + [rm.pos(rm.body(f"{pre}l_dg_{f}_tip"))]
+        for j in range(3):
+            hv = (P[b + j + 1] - P[b + j]) @ R_h
+            rv = (rb[j + 1] - rb[j]) @ Rr
+            c = hv @ rv / max(np.linalg.norm(hv) * np.linalg.norm(rv), 1e-9)
+            angs.append(np.arccos(np.clip(c, -1, 1)))
+    return float(np.mean(angs))
+
+
+def screen_err(rm, S, kp_t, cam, fx):
+    """Mean fingertip error on the image (pixels): distance across the camera ray / depth * fx."""
+    cur = _robot_kp(rm, S)
+    errs = []
+    for r in _kp_rows(S, TIP_K):
+        u = kp_t[r] - cam
+        z = np.linalg.norm(u)
+        u = u / max(z, 1e-6)
+        d = cur[r] - kp_t[r]
+        errs.append(np.linalg.norm(d - (d @ u) * u) / max(z, 1e-3) * fx)
+    return float(np.mean(errs))
+
+
 def contact_targets(p, R, loc):
     """World positions of the scaled human finger keypoints (wrist + hand frame)."""
     return p + loc @ R.T
 
 
+METRICS = ("pos", "rot", "tip", "tip_abs", "pinch", "touch", "tip_px", "pose")
+
+
+def _record(rm, S, i, tg, err, fx):
+    p, R = tg["p"], tg["R"]
+    pp, RR = S.frame_pose(rm)
+    err["pos"][i] = float(np.linalg.norm(p - pp))
+    err["rot"][i] = float(np.linalg.norm(rot_log(R @ RR.T)))
+    err["tip_abs"][i], err["pinch"][i], err["touch"][i] = contact_metrics(rm, S, tg["kp_c"])
+    if tg["cam"] is not None and fx:
+        err["tip_px"][i] = screen_err(rm, S, tg["kp_c"], tg["cam"], fx)
+    err["pose"][i] = pose_angle(rm, S, tg["P"], R)
+
+
 def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True, contact=True,
-                   smooth_win=9):
+                   smooth_win=9, pose_weight=0.0, cams=None, fx=None, screen_align=True):
     """P_world: side -> (N,21,3) keypoints in the robot base frame; valid: side -> (N,) bool.
+    pose_weight 0..1: 0 = fingertips go where the human fingertips are; 1 = each robot finger copies the shape of the
+    human finger (length-normalised, from its own base). Thumb-to-finger touches are kept either way.
+    cams: (N,3) camera centres in the world; with screen_align the fit is weighted towards the image (errors along
+    the camera ray count less). fx: focal length in pixels, for the on-screen fingertip error.
 
     Returns dict with q (N, len(state_joints)), names, per-side errors.
     """
@@ -227,14 +320,15 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
     for s, S in rt.sides.items():
         if rest_unused and not valid.get(s, np.zeros(n, bool)).any():
             rm.set(S.arm, [REST.get(j, 0.0) for j in S.arm])
-    scales = {}
+    scales, hlen = {}, {}
     for s, S in rt.sides.items():
         v = valid.get(s)
         if v is not None and v.any():
             hs = np.linalg.norm(P_world[s][v, 9] - P_world[s][v, 0], axis=1)
             scales[s] = S.size / max(float(np.median(hs)), 1e-3)
+            hlen[s] = human_finger_len(P_world[s], v)
     qs = np.zeros((n, len(names)))
-    err = {s: {k: np.full(n, np.nan) for k in ("pos", "rot", "tip", "tip_abs", "pinch", "touch")} for s in rt.sides}
+    err = {s: {k: np.full(n, np.nan) for k in METRICS} for s in rt.sides}
     targets = {s: {} for s in rt.sides}
     for s, S in rt.sides.items():  # seed: solve the first valid frame with more iterations
         v = valid.get(s)
@@ -244,32 +338,36 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             for _ in range(3):
                 rt.solve_arm(s, p, R, iters=200)
             rt.solve_fingers(s, loc, iters=150)
+    w = float(np.clip(pose_weight, 0, 1))
     for i in range(n):
         for s in rt.sides:
             v = valid.get(s)
             if v is None or not v[i]:
                 continue
-            p, R, loc = human_targets(P_world[s][i], scales[s])
+            S = rt.sides[s]
+            P = P_world[s][i]
+            p, R, loc = human_targets(P, scales[s])
             ep, er = rt.solve_arm(s, p, R)
             et = rt.solve_fingers(s, loc)
-            kp_t = contact_targets(p, R, loc)
-            targets[s][i] = (p, R, kp_t)
+            kp_c = contact_targets(p, R, loc)
+            kp_t = kp_c if w == 0 else (1 - w) * kp_c + w * pose_targets(S, P, p, R, hlen[s])
+            cam = None if cams is None else np.asarray(cams[i])
+            tg = targets[s][i] = {"p": p, "R": R, "kp_t": kp_t, "kp_c": kp_c, "P": P, "cam": cam}
             if contact:
-                rt.solve_contact(s, p, R, kp_t)
-                S = rt.sides[s]
-                pp, RR = S.frame_pose(rm)
-                ep, er = float(np.linalg.norm(p - pp)), float(np.linalg.norm(rot_log(R @ RR.T)))
-            err[s]["pos"][i], err[s]["rot"][i], err[s]["tip"][i] = ep, er, et
-            err[s]["tip_abs"][i], err[s]["pinch"][i], err[s]["touch"][i] = contact_metrics(rm, rt.sides[s], kp_t)
+                rt.solve_contact(s, p, R, kp_t, kp_pinch=kp_c, cam=cam if screen_align else None)
+            err[s]["tip"][i] = et
+            _record(rm, S, i, tg, err[s], fx)
+            if not contact:
+                err[s]["pos"][i], err[s]["rot"][i] = ep, er
         qs[i] = rm.get(names)
         if progress and (i % 10 == 0 or i == n - 1):
             progress((i + 1) / n)
     if contact and smooth_win and smooth_win >= 5 and n > smooth_win:
-        qs = _smooth_and_refine(rt, qs, names, targets, err, smooth_win)
+        qs = _smooth_and_refine(rt, qs, names, targets, err, smooth_win, fx, screen_align)
     return {"q": qs, "names": names, "err": err, "scales": scales}
 
 
-def _smooth_and_refine(rt, qs, names, targets, err, win, iters=3):
+def _smooth_and_refine(rt, qs, names, targets, err, win, fx=None, screen_align=True, iters=3):
     """Second pass against MediaPipe jitter: smooth every joint over time (Savitzky-Golay, `win` frames), then a few
     contact iterations per frame from the smoothed pose pull the fingertips back onto their targets. On the test
     clips this halves joint acceleration at the same fingertip error."""
@@ -279,14 +377,12 @@ def _smooth_and_refine(rt, qs, names, targets, err, win, iters=3):
     qs = savgol_filter(qs, win | 1, 2, axis=0)
     for s, S in rt.sides.items():
         cols = [names.index(j) for j in S.arm + S.hand]
-        for i, (p, R, kp_t) in targets[s].items():
+        for i, tg in targets[s].items():
             rm.set(names, qs[i])
-            rt.solve_contact(s, p, R, kp_t, iters=iters)
+            rt.solve_contact(s, tg["p"], tg["R"], tg["kp_t"], iters=iters, kp_pinch=tg["kp_c"],
+                             cam=tg["cam"] if screen_align else None)
             qs[i, cols] = rm.get(S.arm + S.hand)
-            pp, RR = S.frame_pose(rm)
-            err[s]["pos"][i] = float(np.linalg.norm(p - pp))
-            err[s]["rot"][i] = float(np.linalg.norm(rot_log(R @ RR.T)))
-            err[s]["tip_abs"][i], err[s]["pinch"][i], err[s]["touch"][i] = contact_metrics(rm, S, kp_t)
+            _record(rm, S, i, tg, err[s], fx)
     return qs
 
 

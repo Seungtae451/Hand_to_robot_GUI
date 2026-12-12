@@ -39,6 +39,8 @@ DEFAULTS = {
     "hand_length_cm": None,     # the person's wrist-to-middle-fingertip length; None = MediaPipe's average hand
     "contact_refine": True,
     "joint_smooth_s": 0.3,
+    "pose_weight": 0.0,         # 0 = fingertips where the human fingertips are, 1 = copy each finger's shape
+    "screen_align": False,      # fit fingertips on the image first (errors along the camera ray count 30%)
     "occlusion": "auto",        # auto | depth | off: hide robot parts that are behind objects (DA3 depth, GPU)      # joint-space smoothing window (s) before the final fingertip pass; 0 = off     # refine arm + fingers together so fingertips and thumb pinches match the human
     "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
                                 # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
@@ -369,7 +371,10 @@ def st_retarget(job):
         T0, cost = refine_camera(rm, T0, P_cam, valid, traj, search=search, progress=lambda x: job.progress(0.3 * x))
         job.log(f"카메라 위치 자동 보정: {np.round(T0[:3, 3], 3).tolist()} (팔 오차 {cost * 1000:.0f} mm)")
     Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
+    cams = np.array([(T0 @ traj[i])[:3, 3] for i in range(n)])
     res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]),
+                         pose_weight=float(c["pose_weight"] or 0), cams=cams, fx=float(K[0, 0]),
+                         screen_align=bool(c["screen_align"]),
                          smooth_win=(int(round(c["joint_smooth_s"] * fps)) | 1) if c["joint_smooth_s"] else 0)
     for s, e in res["err"].items():
         if valid[s].any():
@@ -377,7 +382,8 @@ def st_retarget(job):
                     f"손끝 {np.nanmean(e['tip']) * 1000:.0f} mm")
             t = e["touch"][valid[s]]
             pin = e["pinch"][np.isfinite(e["pinch"])]
-            job.log(f"{s}: 손끝 실제 위치 오차 {np.nanmean(e['tip_abs']) * 1000:.0f} mm, 엄지 집기 {int((t > 0).sum())}프레임"
+            job.log(f"{s}: 손끝 실제 위치 오차 {np.nanmean(e['tip_abs']) * 1000:.0f} mm (화면 {np.nanmean(e['tip_px']):.1f} px), "
+                    f"손가락 뼈 방향 차이 {np.degrees(np.nanmean(e['pose'])):.0f}°, 엄지 집기 {int((t > 0).sum())}프레임"
                     + (f" (집기 거리 오차 {pin.mean() * 1000:.0f} mm)" if len(pin) else ""))
     if n > 2:
         job.log(f"관절 떨림 (평균 각가속도): {np.abs(np.diff(res['q'], 2, axis=0)).mean() * fps * fps:.0f} rad/s²")
@@ -458,6 +464,9 @@ def st_render(job):
                 pin = z[f"err_{s}_pinch"][np.isfinite(z[f"err_{s}_pinch"])]
                 if len(pin):
                     summary[f"{s}_pinch_err_mm"] = round(float(pin.mean() * 1000), 1)
+            if f"err_{s}_tip_px" in z:
+                summary[f"{s}_fingertip_screen_err_px"] = round(float(np.nanmean(z[f"err_{s}_tip_px"])), 1)
+                summary[f"{s}_finger_bone_angle_deg"] = round(float(np.degrees(np.nanmean(z[f"err_{s}_pose"]))), 1)
     (job.out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     job.log(f"결과: output/robot.mp4 ({len(out)} 프레임, {codec})")
 

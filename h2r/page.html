@@ -175,6 +175,7 @@ video,.pv img{display:block;width:100%;max-height:34vh;background:#000;border-ra
       <div class="f"><span>SAM2 크기</span><select id="sam2_size"><option>tiny</option><option>small</option><option>base_plus</option><option>large</option></select></div>
       <div class="f"><span>VACE 스텝 (많을수록 느리고 깨끗)</span><input id="vace_steps" type="number" step="5" min="5" max="50"></div>
       <div class="f"><span>내 손 길이 (cm, 손목~가운뎃손가락 끝)</span><input id="hand_length_cm" type="number" step="0.5" placeholder="모르면 비움"></div>
+      <div class="f"><span>자세 우선 비율 (0 = 손끝 우선, 1 = 손가락 모양 우선)</span><input id="pose_weight" type="number" step="0.1" min="0" max="1"></div>
       <div class="f"><span>광선 스케일 (auto: 머리 착용이면 로봇 손 ÷ 사람 손)</span><input id="ray_scale" placeholder="auto"></div>
      </div>
      <div class="row" style="margin-top:8px;font-size:13px">
@@ -233,7 +234,7 @@ async function load(){S=await api('/api/state');render();}
 function render(){
  if(!$('#robot').options.length){const d=S.defaults;opts($('#robot'),S.robots,d.robot);opts($('#preset'),S.presets,d.camera_preset);
   $('#hfov').value=d.hfov;$('#fps').value=d.fps;$('#max_side').value=d.max_side;$('#min_conf').value=d.min_conf;$('#mask_dilate').value=d.mask_dilate;
-  for(const k of ['mask_method','inpaint','camera_method','occlusion','sam2_size','vace_steps'])$('#'+k).value=d[k];
+  for(const k of ['mask_method','inpaint','camera_method','occlusion','sam2_size','vace_steps','pose_weight'])$('#'+k).value=d[k];
   $('#ray_scale').value=d.ray_scale??'auto';$('#contact_refine').checked=d.contact_refine!==false;
   $('#auto_place').checked=d.auto_place;$('#enhance').checked=d.enhance;$('#mirrored').checked=d.mirrored;}
  renderJobs();renderChecks();renderDatasets();
@@ -291,7 +292,7 @@ $('#startbtn').onclick=async()=>{
   camera_pitch:num('#pitch'),hfov:num('#hfov')??70,fx:num('#fx'),task:$('#task').value.trim(),fps:num('#fps')??30,max_side:num('#max_side')??640,
   min_conf:num('#min_conf')??0.3,start:num('#start_s')??0,end:num('#end_s'),mask_dilate:num('#mask_dilate')??8,
   mask_method:$('#mask_method').value,inpaint:$('#inpaint').value,camera_method:$('#camera_method').value,occlusion:$('#occlusion').value,sam2_size:$('#sam2_size').value,vace_steps:num('#vace_steps')??25,
-  hand_length_cm:num('#hand_length_cm'),contact_refine:$('#contact_refine').checked,ray_scale:($('#ray_scale').value.trim()==='' || $('#ray_scale').value.trim()==='auto')?'auto':Number($('#ray_scale').value),
+  hand_length_cm:num('#hand_length_cm'),contact_refine:$('#contact_refine').checked,pose_weight:num('#pose_weight')??0,ray_scale:($('#ray_scale').value.trim()==='' || $('#ray_scale').value.trim()==='auto')?'auto':Number($('#ray_scale').value),
   auto_place:$('#auto_place').checked,enhance:$('#enhance').checked,mirrored:$('#mirrored').checked,start_now:true};
  $('#startbtn').disabled=true;
  try{const j=await api('/api/create',req);pending=null;renderFile();$('#name').value='';S.jobs=j.jobs;openJob(j.id);toast('작업을 시작했습니다.','good');}
