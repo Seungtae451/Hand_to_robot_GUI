@@ -26,7 +26,7 @@ PYTHON=python3.12 bash scripts/setup.sh     # 처음 설치라면 (GPU 단계는
 bash scripts/setup_gpu.sh                   # torch, SAM2, Depth Anything 3, Wan2.1 + 가중치 (약 21 GB)
 .venv/bin/python scripts/gpu_selfcheck.py   # 이 PC에서 세 모델이 도는지 확인 → selfcheck_report.txt
 .venv/bin/python scripts/gpu_selfcheck.py --video 내영상.mp4   # 내 영상으로 전체 파이프라인까지
-.venv/bin/python scripts/gpu_selfcheck.py --video examples/cc4d_22_8_pick_place.mp4 --hfov 100 --seconds 7   # 저장소에 든 예시 영상 (examples/README.md)
+.venv/bin/python scripts/gpu_selfcheck.py --video examples/cc4d_4_43_pick_place.mp4 --hfov 100   # 저장소에 든 예시 영상 (examples/README.md)
 ```
 
 - 설치가 끝나면 GUI가 GPU 방식을 **자동으로** 씁니다 (고급 설정 → 손 마스크 / 손 지우기 / 카메라 움직임에서 바꿀 수 있음).
