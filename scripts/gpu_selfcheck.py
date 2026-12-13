@@ -202,7 +202,7 @@ def summary_code(torch, cuda, r):
     '-' = not run, '!' = failed."""
     gb = ""
     if cuda:
-        gb = f"{torch.cuda.get_device_properties(0).total_memory / 2 ** 30:.0f}"
+        gb = f"/{torch.cuda.get_device_properties(0).total_memory / 2 ** 30:.0f}"
     parts = ["H2R", f"G{int(bool(cuda))}{gb}", f"C{torch.version.cuda or 'cpu'}"]
     for key, tag, val in (("sam2", "S", lambda: f"{r['sam2_iou'] * 100:.0f}"),
                           ("vace", "V", lambda: f"{r['vace_dist']:.0f}"),
