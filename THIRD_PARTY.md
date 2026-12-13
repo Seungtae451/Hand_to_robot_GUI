@@ -68,3 +68,9 @@ The GUI's environment check shows whether GPL codecs are present.
 | `rby1_dg5f/` | generated from the two above by `robots/tools/make_rby1_dg5f.py` | as above |
 
 Copied from the Real_to_sim repository.
+
+## Example videos (`examples/`)
+
+| File | Source | License |
+|---|---|---|
+| `cc4d_10_16_spread.mp4`, `cc4d_10_16_pinch.mp4` | CaptainCook4D recording 10_16 (GoPro 360p), 10 s cuts re-encoded to AV1 | Apache-2.0, https://github.com/CaptainCook4D/downloader |
