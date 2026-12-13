@@ -10,6 +10,13 @@ MAX_SQUAT = np.radians(70.0)                              # torso_2 range ends a
 TIPS = [4, 8, 12, 16, 20]
 
 
+def lean_joints(deg):
+    """Standing posture: legs straight, upper body leaned forward at the hip (torso_3) by deg, head pitched back by
+    the same angle so the head camera keeps its view direction."""
+    a = float(np.radians(deg or 0.0))
+    return {"torso_3": a, "head_1": -a} if a else {}
+
+
 def squat_joints(a):
     return {k: float(v * a) for k, v in SQUAT.items()}
 
