@@ -39,6 +39,14 @@ LeRobot v3.0 layout, but implements each stage small and replaceable.
   torso (camera sits inside).
 - `lerobot.py`: v3.0 layout written with pyarrow (data, episodes, tasks, stats) and one AV1 video per dataset.
   Checked to load and decode with lerobot 0.7.1 (`LeRobotDataset(..., video_backend="pyav")`).
+- `posture.py`: squat torso_1/2/3 = (a, −2a, a) keeps the upper body orientation and lowers it (up to 70°, 0.46 m).
+  `_fit_height` guesses a from the human fingertips, `_fit_height_final` re-measures the robot's own fingertips
+  on the solved motion and corrects; upper body, arms and camera move by the same vector so the solve stays valid.
+  Stored in `work/posture.json` and applied to `spec.home` by `run._spec` for render and sim.
+- `retarget.limit_speed`: mean of forward and backward per-step clamps (each respects the limit, so the mean does),
+  then contact refinement bounded by one step, twice.
+- `sim.py`: whole-robot view (skybox, checker floor, table box, video camera glyph), self-collision on mesh
+  hulls minus pairs already touching at home and minus same-side hand/arm contacts, table estimate, labels.
 - `run.py`: stage runner, `status.json` + `log.txt` for the GUI, `--from STAGE` re-runs.
 
 ## GUI (h2r/app.py, page.html)
@@ -76,3 +84,5 @@ SIGTERM → SIGKILL). Dataset building runs in a thread.
 3. Owner's OK for tqdm / certifi (MPL-2.0) and the NVIDIA CUDA runtime in the GPU venv.
 4. Real RB-Y1 head-camera extrinsics and DG-5F mount yaw.
 5. LGPL-only PyAV wheel (pending the owner's choice).
+6. Two-hand collision avoidance in the contact solve (CC4D 380 s clip: 39 / 300 frames hand-hand overlap).
+7. Waist-lean posture as an alternative to the squat for head-camera clips.

@@ -20,10 +20,11 @@ from pathlib import Path
 
 import numpy as np
 
-STAGES = ["ingest", "hands", "mask", "inpaint", "camera", "retarget", "render"]
+STAGES = ["ingest", "hands", "mask", "inpaint", "camera", "retarget", "render", "sim"]
 LABELS = {"ingest": "영상 읽기", "hands": "손 21점 검출", "mask": "손·팔 마스크", "inpaint": "손 지우기",
           "camera": "카메라 움직임",
-          "retarget": "로봇 동작 계산 (IK)", "render": "로봇 합성"}
+          "retarget": "로봇 동작 계산 (IK)", "render": "로봇 합성",
+          "sim": "로봇 시뮬레이션 (전신)"}
 
 DEFAULTS = {
     "fps": 30, "max_side": 640, "start": 0.0, "end": None, "mirrored": False, "min_conf": 0.3, "enhance": True,
@@ -42,6 +43,10 @@ DEFAULTS = {
     "pose_weight": 0.0,         # 0 = fingertips where the human fingertips are, 1 = copy each finger's shape
     "screen_align": False,      # fit fingertips on the image first (errors along the camera ray count 30%)
     "occlusion": "auto",        # auto | depth | off: hide robot parts that are behind objects (DA3 depth, GPU)      # joint-space smoothing window (s) before the final fingertip pass; 0 = off     # refine arm + fingers together so fingertips and thumb pinches match the human
+    "speed_limit": True,        # keep every joint under its URDF velocity limit (the robot cannot move faster)
+    "sim_view": "back",         # back | front | side: camera of the whole-robot simulation panel
+    "table_height": 0.85,       # real height (m) of the surface the hands work on; the robot bends its torso so its
+                                # hands reach it at true scale. None = keep the robot standing
     "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
                                 # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
 }
@@ -366,16 +371,25 @@ def st_retarget(job):
     if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
         pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
         T0 = C.center_on_hands(T0, pts)
+    T0 = _fit_height(job, rm, T0, P_cam, valid, traj)
     if c["auto_place"]:
-        search = (0.06, 0.06, 0.06) if c["camera_preset"] == "head" else (0.15, 0.15, 0.15)
+        fixed_z = c.get("table_height") not in (None, "", "none")  # height already set by the table
+        search = (0.06, 0.06, 0.06) if c["camera_preset"] == "head" else (0.15, 0.15, 0.0 if fixed_z else 0.15)
         T0, cost = refine_camera(rm, T0, P_cam, valid, traj, search=search, progress=lambda x: job.progress(0.3 * x))
         job.log(f"카메라 위치 자동 보정: {np.round(T0[:3, 3], 3).tolist()} (팔 오차 {cost * 1000:.0f} mm)")
     Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
     cams = np.array([(T0 @ traj[i])[:3, 3] for i in range(n)])
-    res = solve_sequence(rm, Pw, valid, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]),
+    vmax = None
+    if c.get("speed_limit", True):
+        from .sim import _urdf_velocity_limits
+
+        vl = _urdf_velocity_limits(rm.spec.urdf)
+        vmax = np.array([vl.get(j, np.inf) for j in rm.spec.state_joints]) / fps
+    res = solve_sequence(rm, Pw, valid, vmax=vmax, progress=lambda x: job.progress(0.3 + 0.7 * x), contact=bool(c["contact_refine"]),
                          pose_weight=float(c["pose_weight"] or 0), cams=cams, fx=float(K[0, 0]),
                          screen_align=bool(c["screen_align"]),
                          smooth_win=(int(round(c["joint_smooth_s"] * fps)) | 1) if c["joint_smooth_s"] else 0)
+    T0 = _fit_height_final(job, rm, T0, res["q"], res["names"], valid)
     for s, e in res["err"].items():
         if valid[s].any():
             job.log(f"{s}: 손목 위치 오차 평균 {np.nanmean(e['pos']) * 1000:.0f} mm, 방향 {np.degrees(np.nanmean(e['rot'])):.0f}°, "
@@ -391,6 +405,80 @@ def st_retarget(job):
                         **{f"err_{s}_{k}": v for s, e in res["err"].items() for k, v in e.items()},
                         **{f"valid_{s}": v for s, v in valid.items()},
                         **{f"pcam_{s}": P_cam[s].astype(np.float32) for s in P_cam})
+
+
+def _spec(job):
+    """Robot spec with this job's body posture (torso bend for the table height) applied."""
+    from . import posture
+    from .robot import load_spec
+
+    return posture.apply(load_spec(job.cfg["robot"]), posture.load(job.work / "posture.json"))
+
+
+def _fit_height(job, rm, T0, P_cam, valid, traj):
+    """Put the work surface at its real height: the robot (true URDF size, wheels on the floor) bends its torso so
+    that the hands' working level (lowest fingertips) ends up at table_height. The upper body keeps its
+    orientation, so the head camera (and a fixed camera, which is moved along) keeps its view of the hands.
+    First guess from the human fingertips; _fit_height_final corrects it with the robot's own fingertips."""
+    from . import posture as PO
+    from .retarget import world_points
+
+    th = job.cfg.get("table_height")
+    path = job.work / "posture.json"
+    Pw = {s: world_points(T0, traj, P_cam[s]) for s in P_cam}
+    hz = PO.work_height(Pw, valid)
+    if th in (None, "", "none") or hz is None:
+        path.write_text(json.dumps({"joints": {}, "squat": 0.0, "drop": 0.0, "table_height": None}))
+        return T0
+    a = PO.solve_squat(rm, hz - float(th))
+    return _set_squat(job, rm, T0, 0.0, a, float(th))
+
+
+def _set_squat(job, rm, T0, a0, a1, th):
+    from . import posture as PO
+
+    d = PO.shift(rm, a0, a1)
+    joints = PO.squat_joints(a1) if a1 > 0 else {}
+    rm.spec.home = {k: v for k, v in rm.spec.home.items() if k not in PO.SQUAT}
+    PO.apply(rm.spec, {"joints": joints})
+    rm.reset()
+    T0 = T0.copy()
+    T0[:3, 3] += d
+    (job.work / "posture.json").write_text(json.dumps({"joints": joints, "squat": a1, "squat_deg": float(np.degrees(a1)),
+                                                        "drop": PO.head_drop(rm, a1), "table_height": th}))
+    return T0
+
+
+def _fit_height_final(job, rm, T0, q, names, valid):
+    """Second step: measure the robot's fingertips on the solved motion and bend a little more or less so they
+    work at table_height. Arms, hands and camera move together, so the solved joints stay valid."""
+    from . import posture as PO
+
+    po = PO.load(job.work / "posture.json") or {}
+    th = po.get("table_height")
+    if th is None:
+        hz = PO.robot_work_height(rm, names, q, valid)
+        if hz is not None:
+            job.log(f"실제 높이: 로봇은 선 자세, 손끝 작업 높이 {hz:.2f} m")
+        return T0
+    a0 = po.get("squat", 0.0)
+    hz = PO.robot_work_height(rm, names, q, valid)
+    if hz is None:
+        return T0
+    a1 = PO.solve_squat(rm, PO.head_drop(rm, a0) + hz - th)
+    T0 = _set_squat(job, rm, T0, a0, a1, th)
+    hz2 = PO.robot_work_height(rm, names, q, valid)
+    po = PO.load(job.work / "posture.json")
+    po["work_height"] = hz2
+    (job.work / "posture.json").write_text(json.dumps(po))
+    msg = (f"실제 높이: 로봇 손끝이 작업대 {th:.2f} m에서 일하도록 몸통을 {np.degrees(a1):.0f}° 굽힘 "
+           f"(상체 {po['drop'] * 100:.0f} cm 내려감, 손끝 작업 높이 {hz2:.2f} m)")
+    if hz2 > th + 0.02:
+        msg += ". 더 굽힐 수 없어 손이 작업대보다 높음"
+    elif a1 == 0 and hz2 < th - 0.02:
+        msg += ". 손이 작업대보다 낮게 찍혀 로봇은 선 자세"
+    job.log(msg)
+    return T0
 
 
 def _scene_depth(job, clean, z):
@@ -421,13 +509,13 @@ def _scene_depth(job, clean, z):
 
 def st_render(job):
     from .render import Compositor
-    from .robot import RobotModel, load_spec
+    from .robot import RobotModel
     from .video import read_frames, write_video
 
     c, m = job.cfg, job.meta()
     z = np.load(job.work / "retarget.npz")
     names = [str(x) for x in z["names"]]
-    rm = RobotModel(load_spec(c["robot"]), m["width"], m["height"])
+    rm = RobotModel(_spec(job), m["width"], m["height"])
     clean, _ = read_frames(job.work / "clean.mp4", fps=None, max_side=0)
     clean = clean[:m["n"]]
     hide = ["link_head_0", "link_head_1", "link_head_2", "link_torso_5"] if c["camera_preset"] == "head" else []
@@ -471,9 +559,37 @@ def st_render(job):
     job.log(f"결과: output/robot.mp4 ({len(out)} 프레임, {codec})")
 
 
+def st_sim(job):
+    """Whole robot in a simple 3D scene at real size, moving like the person; human video | robot side by side."""
+    from . import posture as PO
+    from . import sim
+    from .video import write_video
+
+    m = job.meta()
+    z = dict(np.load(job.work / "retarget.npz"))
+    po = PO.load(job.work / "posture.json")
+    frames = job.frames()[:m["n"]]
+    sims, sbs, rep = sim.run(job, _spec(job), z, frames, posture=po, view=job.cfg.get("sim_view") or "back",
+                             progress=job.progress, log=job.log)
+    write_video(job.out / "sim.mp4", sims, m["fps"])
+    write_video(job.out / "side_by_side.mp4", sbs, m["fps"])
+    if po:
+        rep["posture"] = {"squat_deg": round(po.get("squat_deg", 0.0), 1), "head_drop_m": round(po.get("drop", 0.0), 3),
+                          "table_height_m": po.get("table_height")}
+    job.log(f"작업대 높이 {rep['table_top_m']} m, 자기 충돌 {rep['self_collision_frames']}프레임, "
+            f"손끝이 작업대 아래로 2 cm 넘게 {rep['fingertips_below_table_frames']}프레임 (최대 {rep['fingertips_below_table_max_cm']} cm), "
+            f"팔 관절 한계 근처 {rep['arm_joint_at_limit_frames']}프레임, 속도 한계 초과 {rep['joint_speed_over_limit_frames']}프레임 "
+            f"(최대 {rep['peak_speed_ratio']:.0%}, {rep['peak_speed_joint']})")
+    sp = job.out / "summary.json"
+    summary = json.loads(sp.read_text()) if sp.exists() else {}
+    summary["physical_check"] = rep
+    sp.write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+    job.log("결과: output/sim.mp4, output/side_by_side.mp4 (왼쪽 사람 영상, 오른쪽 로봇 시뮬레이션)")
+
+
 FUNCS = {"ingest": st_ingest, "hands": st_hands, "mask": st_mask, "inpaint": st_inpaint, "camera": st_camera,
          "retarget": st_retarget,
-         "render": st_render}
+         "render": st_render, "sim": st_sim}
 
 
 def run(job_dir, start=None, only=None):

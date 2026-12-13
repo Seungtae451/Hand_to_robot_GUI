@@ -304,12 +304,14 @@ def _record(rm, S, i, tg, err, fx):
 
 
 def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, rest_unused=True, contact=True,
-                   smooth_win=9, pose_weight=0.0, cams=None, fx=None, screen_align=True):
+                   smooth_win=9, pose_weight=0.0, cams=None, fx=None, screen_align=True, vmax=None):
     """P_world: side -> (N,21,3) keypoints in the robot base frame; valid: side -> (N,) bool.
     pose_weight 0..1: 0 = fingertips go where the human fingertips are; 1 = each robot finger copies the shape of the
     human finger (length-normalised, from its own base). Thumb-to-finger touches are kept either way.
     cams: (N,3) camera centres in the world; with screen_align the fit is weighted towards the image (errors along
     the camera ray count less). fx: focal length in pixels, for the on-screen fingertip error.
+    vmax: (len(names),) largest joint step per frame (URDF velocity limit / fps); the trajectory is made to respect
+    it, then the fingertips are pulled back onto their targets within that budget.
 
     Returns dict with q (N, len(state_joints)), names, per-side errors.
     """
@@ -364,6 +366,8 @@ def solve_sequence(rm: RobotModel, P_world: dict, valid: dict, progress=None, re
             progress((i + 1) / n)
     if contact and smooth_win and smooth_win >= 5 and n > smooth_win:
         qs = _smooth_and_refine(rt, qs, names, targets, err, smooth_win, fx, screen_align)
+    if vmax is not None:
+        qs = _speed_limit_and_refine(rt, qs, names, targets, err, np.asarray(vmax, float), fx, screen_align)
     return {"q": qs, "names": names, "err": err, "scales": scales}
 
 
@@ -382,6 +386,40 @@ def _smooth_and_refine(rt, qs, names, targets, err, win, fx=None, screen_align=T
             rt.solve_contact(s, tg["p"], tg["R"], tg["kp_t"], iters=iters, kp_pinch=tg["kp_c"],
                              cam=tg["cam"] if screen_align else None)
             qs[i, cols] = rm.get(S.arm + S.hand)
+            _record(rm, S, i, tg, err[s], fx)
+    return qs
+
+
+def limit_speed(qs, vmax):
+    """Make every joint step at most vmax per frame. The mean of a forward pass (the robot arrives late) and a
+    backward pass (it leaves early) is centred on the original motion and still respects the limit."""
+    n = len(qs)
+    f, b = qs.copy(), qs.copy()
+    for i in range(1, n):
+        f[i] = f[i - 1] + np.clip(qs[i] - f[i - 1], -vmax, vmax)
+    for i in range(n - 2, -1, -1):
+        b[i] = b[i + 1] + np.clip(qs[i] - b[i + 1], -vmax, vmax)
+    return (f + b) / 2
+
+
+def _speed_limit_and_refine(rt, qs, names, targets, err, vmax, fx=None, screen_align=True, rounds=2):
+    """Physical speed: limit joint speeds, let the fingertips catch up within one frame's speed budget, repeat."""
+    rm = rt.rm
+    for _ in range(rounds):
+        qs = limit_speed(qs, vmax)
+        prev = qs.copy()
+        for s, S in rt.sides.items():
+            cols = [names.index(j) for j in S.arm + S.hand]
+            for i, tg in targets[s].items():
+                rm.set(names, qs[i])
+                rt.solve_contact(s, tg["p"], tg["R"], tg["kp_t"], iters=2, kp_pinch=tg["kp_c"],
+                                 cam=tg["cam"] if screen_align else None)
+                qs[i, cols] = np.clip(rm.get(S.arm + S.hand), prev[i, cols] - vmax[cols], prev[i, cols] + vmax[cols])
+    qs = limit_speed(qs, vmax)
+    for s, S in rt.sides.items():
+        for i, tg in targets[s].items():
+            rm.set(names, qs[i])
+            rm.forward()
             _record(rm, S, i, tg, err[s], fx)
     return qs
 
