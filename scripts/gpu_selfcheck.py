@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import platform
 import shutil
@@ -29,6 +30,7 @@ LINES = []
 
 
 ERRORS = []   # first failures, for the one-line summary code
+MESSAGES = []  # their messages (second line to type)
 
 
 def out(msg=""):
@@ -87,6 +89,7 @@ def timed(name, fn):
         r, ok = exc, False
         out(f"!!  {name}: {type(exc).__name__}: {exc}")
         ERRORS.append(f"{name.split()[0]}:{type(exc).__name__}")
+        MESSAGES.append(f"{type(exc).__name__}: {exc}"[:90])
         out("    " + traceback.format_exc().strip().replace("\n", "\n    ")[-2500:])
     dt = time.time() - t
     mem = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0
@@ -177,9 +180,19 @@ def main():
     if da3_camera.available()[0]:
         ok, r = timed("DA3-BASE, 33 synthetic frames", lambda: da3_camera.estimate(frames, max_views=12, log=out))
         if ok:
-            t = r["traj"][-1, :3, 3]
-            out(f"    camera moved {t.round(3).tolist()} (DA3 units, scale unknown here); expect mostly +x")
-            results["da3_t"] = t.tolist()
+            import numpy as np
+
+            T = r["traj"][-1]
+            t = T[:3, 3]
+            # The picture slides left (camera pans right). A pan can be explained as a turn or as a sideways move,
+            # so check what matters: where a point straight ahead of the first camera shows up in the last frame.
+            side = []
+            for depth in (1.0, 5.0):
+                p = np.linalg.inv(T) @ np.array([0.0, 0.0, depth, 1.0])
+                side.append("L" if p[0] / p[2] < 0 else "R")
+            out(f"    camera moved {t.round(3).tolist()}, rotation {np.degrees(np.arccos(np.clip((np.trace(T[:3, :3]) - 1) / 2, -1, 1))):.1f} deg; "
+                f"centre point moved {'/'.join(side)} on screen (expect L/L)")
+            results["da3_dir"] = side[0] if side[0] == side[1] else "?"
         results["da3"] = ok
 
     if a.video:
@@ -190,6 +203,9 @@ def main():
     out("=" * 60)
     out("요약 코드 (이 한 줄만 보내 주세요 / type just this line):")
     out("  " + code)
+    if MESSAGES:
+        out("오류 메시지 (가능하면 이 줄도 / and this line if you can):")
+        out("  " + MESSAGES[0])
     out("=" * 60)
     return finish(0 if all(bool(v) for k, v in results.items() if k in ("sam2", "vace", "da3", "pipeline")) else 1)
 
@@ -206,7 +222,7 @@ def summary_code(torch, cuda, r):
     parts = ["H2R", f"G{int(bool(cuda))}{gb}", f"C{torch.version.cuda or 'cpu'}"]
     for key, tag, val in (("sam2", "S", lambda: f"{r['sam2_iou'] * 100:.0f}"),
                           ("vace", "V", lambda: f"{r['vace_dist']:.0f}"),
-                          ("da3", "D", lambda: _axis(r["da3_t"]))):
+                          ("da3", "D", lambda: r["da3_dir"])):
         parts.append(tag + ("-" if key not in r else "!" if not r[key] else val()))
     p = r.get("pipeline")
     if p is None:
@@ -219,14 +235,6 @@ def summary_code(torch, cuda, r):
             parts.append(f"T{p['tip_mm']:.0f}")
     parts.append("E" + (ERRORS[0] if ERRORS else "-"))
     return " ".join(parts)
-
-
-def _axis(t):
-    import numpy as np
-
-    t = np.asarray(t, float)
-    k = int(np.argmax(np.abs(t)))
-    return ("+" if t[k] >= 0 else "-") + "xyz"[k]
 
 
 def _has(mod):
@@ -262,7 +270,13 @@ def run_video(video, preset, seconds, skip_vace, hfov=None):
             st = json.loads((d / "status.json").read_text())
         except (OSError, ValueError):
             pass
-        ERRORS.append(f"pipe.{st.get('stage') or '?'}:{(st.get('error') or 'fail').split(':')[0]}")
+        # traceback frames in log.txt: our deepest one (h2r/...) and the deepest one overall
+        frames_ = re.findall(r'File "([^"]+)", line (\d+)', log)
+        ours = [f for f in frames_ if "/h2r/" in f[0].replace("\\", "/")]
+        where = "".join(f"@{Path(f).name}:{n}" for f, n in dict.fromkeys(x for x in (ours[-1:] + frames_[-1:])))
+        err = st.get("error") or "fail"
+        ERRORS.append(f"pipe.{st.get('stage') or '?'}:{err.split(':')[0]}{where}")
+        MESSAGES.append(err[:90])
         return False
     out(f"ok  full pipeline {time.time() - t:.0f}s. Videos: {d.relative_to(ROOT)}/output/ (robot.mp4, side_by_side.mp4)")
     fallbacks = sum(1 for line in log.splitlines() if " 대신 " in line)  # choose(): "<gpu> 대신 <cpu> 사용"
