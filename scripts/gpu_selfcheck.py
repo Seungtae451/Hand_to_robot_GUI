@@ -122,8 +122,11 @@ def main():
         out(f"GPU 0: {p.name}, {p.total_memory / 2 ** 30:.0f} GB, compute capability {p.major}.{p.minor}, "
             f"bf16 {'yes' if torch.cuda.is_bf16_supported() else 'NO (slow emulation)'}")
     else:
-        out("!!  torch does not see a GPU. Check nvidia-smi; for an older driver install another torch build:")
-        out("    TORCH_INDEX=https://download.pytorch.org/whl/cu126 bash scripts/setup_gpu.sh")
+        if torch.version.cuda is None:
+            out("!!  This torch is a CPU-only build (CUDA build None). Get the CUDA 12.8 build (same as Real_to_sim):")
+            out("    git pull && bash scripts/setup_gpu.sh     # or TORCH_INDEX=<company PyTorch cu128 mirror> bash ...")
+        else:
+            out("!!  torch does not see a GPU. Check nvidia-smi (driver >= 570 for CUDA 12.8) and CUDA_VISIBLE_DEVICES.")
 
     from h2r.gpu import da3_camera, sam2_mask, shims, vace_inpaint
 

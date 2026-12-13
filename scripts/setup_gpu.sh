@@ -6,8 +6,9 @@
 #   .venv/bin/python scripts/gpu_selfcheck.py # then check that everything runs on the GPU
 #
 # Environment:
-#   TORCH_INDEX=https://download.pytorch.org/whl/cu126   other CUDA build of torch (default: PyPI = CUDA 13,
-#                                                        needs NVIDIA driver >= 580)
+#   TORCH_INDEX=https://<mirror>/.../whl/cu128           PyTorch index to take torch 2.7.0+cu128 from (default: the
+#                                                        PyTorch mirror found in this PC's pip / uv settings, then
+#                                                        download.pytorch.org/whl/cu128). Same torch as Real_to_sim.
 #   HF_ENDPOINT=https://<mirror>                         Hugging Face mirror for the DA3 / VACE weights
 #   PYPI_MIRROR=https://<mirror>/.../simple              PyPI mirror
 #   GITHUB=https://github.com                            where the three projects are cloned from
@@ -42,15 +43,37 @@ else
   warn "nvidia-smi not found: the packages will install, but the GPU stages need an NVIDIA driver."
 fi
 
-say "Python packages (requirements-gpu.txt, pinned by constraints-gpu.txt)"
-if [ -n "${TORCH_INDEX:-}" ]; then
-  echo "torch from $TORCH_INDEX"
-  $PIP torch torchvision --index-url "$TORCH_INDEX"
-  grep -vE '^(torch|torchvision|nvidia-|cuda-|triton)' constraints-gpu.txt > .venv/constraints-gpu.txt
-  $PIP -r requirements-gpu.txt -c .venv/constraints-gpu.txt --extra-index-url "$TORCH_INDEX"
-else
-  $PIP -r requirements-gpu.txt -c constraints-gpu.txt
-fi
+say "torch 2.7.0+cu128 (GPU build, same as Real_to_sim)"
+# Pin the local version (+cu128) so no index can hand out a +cpu build, and find the PyTorch mirror this machine already
+# uses (pip / uv settings and environment), since download.pytorch.org is often blocked on company networks.
+torch_indexes() {
+  if [ -n "${TORCH_INDEX:-}" ]; then echo "$TORCH_INDEX"; return; fi
+  {
+    printf '%s\n' "${UV_INDEX:-}" "${UV_EXTRA_INDEX_URL:-}" "${UV_INDEX_URL:-}" "${UV_DEFAULT_INDEX:-}" \
+      "${PIP_INDEX_URL:-}" "${PIP_EXTRA_INDEX_URL:-}" "${PYPI_MIRROR:-}"
+    cat "${UV_CONFIG_FILE:-/dev/null}" "${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv.toml" /etc/uv/uv.toml \
+      "${PIP_CONFIG_FILE:-/dev/null}" "$HOME/.config/pip/pip.conf" "$HOME/.pip/pip.conf" /etc/pip.conf \
+      /etc/xdg/pip/pip.conf 2>/dev/null
+  } | grep -oE 'https?://[^"'"'"' ,;]+' | grep -i pytorch | sed 's#/*$##' | awk '!seen[$0]++' \
+    | awk '{print (index($0, "cu128") ? 0 : 1) "\t" $0}' | sort -s -k1,1 | cut -f2
+  echo "https://download.pytorch.org/whl/cu128"
+}
+TORCH_OK=""
+for idx in $(torch_indexes); do
+  echo "   from $idx"
+  if $PY -m pip install -q "torch==2.7.0+cu128" "torchvision==0.22.0+cu128" --index-url "$idx"; then TORCH_OK="$idx"; break; fi
+done
+[ -n "$TORCH_OK" ] || die "Could not install torch 2.7.0+cu128 from any PyTorch index above.
+Give the company PyTorch mirror (cu128) explicitly:  TORCH_INDEX=https://<mirror>/.../whl/cu128 bash scripts/setup_gpu.sh"
+"$PY" -c "import torch, sys; v = torch.version.cuda or 'none'; print('ok  torch', torch.__version__, 'CUDA', v, 'GPU', torch.cuda.is_available()); sys.exit(0 if v.startswith('12.8') else 1)" \
+  || die "torch is not the CUDA 12.8 build. Set TORCH_INDEX to the company PyTorch cu128 mirror and run again."
+
+say "Python packages (requirements-gpu.txt, pinned by constraints-gpu.txt; torch stays as installed above)"
+grep -vE '^(torch|torchvision|nvidia-|cuda-|triton)([=<> ]|$)' constraints-gpu.txt > .venv/constraints-gpu.txt
+grep -vE '^(torch|torchvision)([=<> ]|$)' requirements-gpu.txt > .venv/requirements-gpu.txt
+$PIP -r .venv/requirements-gpu.txt -c .venv/constraints-gpu.txt
+"$PY" -c "import torch, sys; sys.exit(0 if (torch.version.cuda or '').startswith('12.8') else 1)" \
+  || die "A package replaced torch with a non-CUDA build. Please send the output above."
 echo "ok  packages"
 
 say "SAM2, Depth Anything 3, Wan2.1 (from GitHub, fixed commits, without their unused dependencies)"

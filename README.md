@@ -31,8 +31,9 @@ bash scripts/setup_gpu.sh                   # torch, SAM2, Depth Anything 3, Wan
 
 - 설치가 끝나면 GUI가 GPU 방식을 **자동으로** 씁니다 (고급 설정 → 손 마스크 / 손 지우기 / 카메라 움직임에서 바꿀 수 있음).
   GPU나 가중치가 없으면 CPU 방식으로 바뀌고 로그에 이유가 남습니다.
-- 기본 torch(PyPI)는 CUDA 13용이라 NVIDIA 드라이버 580 이상이 필요합니다. 드라이버가 더 낮으면
-  `TORCH_INDEX=https://download.pytorch.org/whl/cu126 bash scripts/setup_gpu.sh`.
+- torch는 Real_to_sim과 같은 GPU용 `2.7.0+cu128`로 고정해서 받습니다 (드라이버 570 이상). PyTorch 미러는 이 PC의 pip·uv 설정에서
+  `pytorch`가 들어간 주소를 찾아 쓰고, 없으면 download.pytorch.org를 씁니다. 못 받으면 `TORCH_INDEX=<사내 PyTorch cu128 미러> bash scripts/setup_gpu.sh`.
+  설치 끝에 CUDA 12.8 빌드가 맞는지 확인하고, CPU용이면 멈춥니다.
 - 가중치 받기가 막힌 망이면 `HF_ENDPOINT=<미러>`를 쓰거나, 다른 PC에서 받아 `models/`에 같은 이름으로 넣습니다:
   `models/sam2/sam2.1_hiera_base_plus.pt`, `models/DA3-BASE/{config.json,model.safetensors}`,
   `models/Wan2.1-VACE-1.3B/{config.json,diffusion_pytorch_model.safetensors,models_t5_umt5-xxl-enc-bf16.pth,Wan2.1_VAE.pth,google/}`.
