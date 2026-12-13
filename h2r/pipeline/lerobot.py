@@ -58,7 +58,7 @@ def merge_image_stats(lst):
     return out
 
 
-def build(job_dirs, out_dir, robot_type="rby1_dg5f", overwrite=False, progress=None, log=print):
+def build(job_dirs, out_dir, robot_type=None, overwrite=False, progress=None, log=print):
     import pandas as pd
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -78,13 +78,17 @@ def build(job_dirs, out_dir, robot_type="rby1_dg5f", overwrite=False, progress=N
         cfg = json.loads((d / "config.json").read_text())
         eps.append({"dir": d, "state": z["state"], "action": z["action"], "names": [str(x) for x in z["names"]],
                     "fps": float(z["fps"]), "task": (cfg.get("task") or "").strip() or "manipulation",
-                    "size": summ["size"]})
+                    "size": summ["size"], "robot": summ.get("robot") or cfg.get("robot") or "rby1_dg5f"})
     if not eps:
         raise ValueError("고른 작업이 없습니다.")
     names, fps, size = eps[0]["names"], eps[0]["fps"], eps[0]["size"]
     for e in eps:
         if e["names"] != names or abs(e["fps"] - fps) > 1e-6 or e["size"] != size:
             raise ValueError(f"{e['dir'].name}: 조인트·fps·해상도가 첫 작업과 달라 한 데이터셋에 넣을 수 없습니다.")
+    robots = sorted({e["robot"] for e in eps})
+    if len(robots) > 1:
+        raise ValueError(f"로봇이 다른 작업이 섞여 있습니다 ({', '.join(robots)}). 한 데이터셋에는 한 로봇만 넣어 주세요.")
+    robot_type = robot_type or robots[0]
     tasks = list(dict.fromkeys(e["task"] for e in eps))
     dim = len(names)
     w, h = size

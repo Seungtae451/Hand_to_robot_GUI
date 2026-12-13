@@ -107,6 +107,7 @@ def main():
     ap.add_argument("--hfov", type=float, default=None, help="camera horizontal field of view in degrees "
                     "(GoPro wide: about 100; default: the app's 70)")
     ap.add_argument("--skip-vace", action="store_true")
+    ap.add_argument("--robot", default=None, help="robot id for --video, e.g. rby1_dg5fs (default: the app's rby1_dg5f)")
     a = ap.parse_args()
 
     out(f"Hand to Robot GUI GPU self-check, {time.strftime('%Y-%m-%d %H:%M')}")
@@ -196,7 +197,7 @@ def main():
         results["da3"] = ok
 
     if a.video:
-        results["pipeline"] = run_video(a.video, a.preset or "head", a.seconds, a.skip_vace, a.hfov)
+        results["pipeline"] = run_video(a.video, a.preset or "head", a.seconds, a.skip_vace, a.hfov, a.robot)
     out("\nsummary: " + json.dumps(results))
     code = summary_code(torch, cuda, results)
     out("")
@@ -243,7 +244,7 @@ def _has(mod):
     return importlib.util.find_spec(mod) is not None
 
 
-def run_video(video, preset, seconds, skip_vace, hfov=None):
+def run_video(video, preset, seconds, skip_vace, hfov=None, robot=None):
     """Run the whole pipeline on the clip in runs/selfcheck_<time>, GPU methods forced."""
     d = ROOT / "runs" / f"selfcheck_{time.strftime('%m%d_%H%M%S')}"
     (d / "input").mkdir(parents=True)
@@ -254,6 +255,8 @@ def run_video(video, preset, seconds, skip_vace, hfov=None):
            "task": "self-check"}
     if hfov:
         cfg["hfov"] = hfov
+    if robot:
+        cfg["robot"] = robot
     (d / "config.json").write_text(json.dumps(cfg, indent=1))
     out(f"\nfull pipeline on {src.name} (first {seconds:g}s, preset {preset}) -> {d.relative_to(ROOT)}")
     t = time.time()

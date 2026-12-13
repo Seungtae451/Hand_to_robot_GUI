@@ -66,6 +66,8 @@ The GUI's environment check shows whether GPL codecs are present.
 | `rby1/` | Rainbow Robotics rby1-sdk `models/rby1a/urdf` | Apache-2.0 (`robots/rby1/LICENSE`, `NOTICE`) |
 | `dg5f/` | Tesollo dg5f_ros2 `dg5f_description` | BSD-3-Clause (`robots/dg5f/LICENSE`) |
 | `rby1_dg5f/` | generated from the two above by `robots/tools/make_rby1_dg5f.py` | as above |
+| `dg5fs/` | Tesollo dg5f_s_ros2 `dg5f_s_description` (commit 14cef3b), renamed by `robots/tools/import_dg5fs.py` | BSD-3-Clause (`robots/dg5fs/LICENSE`) |
+| `rby1_dg5fs/` | generated from `rby1/` + `dg5fs/` by `robots/tools/make_rby1_dg5f.py` | Apache-2.0 + BSD-3-Clause |
 
 Copied from the Real_to_sim repository.
 
