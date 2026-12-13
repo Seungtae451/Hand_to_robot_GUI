@@ -6,6 +6,7 @@ Model file: hand_landmarker.task from storage.googleapis.com/mediapipe-models (d
 """
 from __future__ import annotations
 
+import importlib.machinery
 import sys
 import types
 from pathlib import Path
@@ -27,6 +28,9 @@ def _import_mediapipe():
                 __import__(name)
             except ImportError:
                 mod = types.ModuleType(name)
+                # a real spec: libraries that later ask importlib.util.find_spec(name) (diffusers, transformers, Wan)
+                # raise ValueError on a module whose __spec__ is None
+                mod.__spec__ = importlib.machinery.ModuleSpec(name, None)
                 if name == "certifi":
                     mod.where = lambda: "/etc/ssl/certs/ca-certificates.crt"
                 sys.modules[name] = mod
