@@ -40,7 +40,17 @@ def available():
     return True, str(MODEL_DIR)
 
 
-def model_size(w, h, area=480 * 832, mult=16):
+FULL_AREA = 480 * 832      # Wan2.1-VACE-1.3B's training resolution
+MIN_AREA = int(0.6 * FULL_AREA)
+
+
+def auto_area(w, h):
+    """Model pixel count: the clip's own size (no point upsampling a 360p clip to 480p, and the time grows faster
+    than the pixel count), but not much below the model's training resolution."""
+    return int(min(FULL_AREA, max(MIN_AREA, w * h)))
+
+
+def model_size(w, h, area=FULL_AREA, mult=16):
     """Model resolution (W, H) with the clip's aspect ratio, about `area` pixels, multiples of 16."""
     s = math.sqrt(area / (w * h))
     return max(mult, int(round(w * s / mult)) * mult), max(mult, int(round(h * s / mult)) * mult)
@@ -96,7 +106,7 @@ def load_pipe(log=print, t5_cpu=None):
 
 
 def inpaint(frames, masks, pipe=None, prompt=PROMPT, steps=25, guide=5.0, seed=0, chunk=81, overlap=8, dilate_px=4,
-            feather_px=3, area=480 * 832, progress=None, log=print):
+            feather_px=3, area=None, progress=None, log=print):
     """frames: list of RGB uint8 (H, W, 3); masks: list of bool (H, W), True = remove. Returns list of RGB uint8."""
     import torch
 
@@ -104,10 +114,12 @@ def inpaint(frames, masks, pipe=None, prompt=PROMPT, steps=25, guide=5.0, seed=0
 
     n = len(frames)
     h, w = frames[0].shape[:2]
-    W, H = model_size(w, h, area)
+    W, H = model_size(w, h, area or auto_area(w, h))
     own = pipe is None
     if own:
         pipe = load_pipe(log)
+    # moving the DiT and VAE to the CPU after every chunk only helps small GPUs
+    offload = not torch.cuda.is_available() or torch.cuda.get_device_properties(0).total_memory < 40 * 2 ** 30
     device = getattr(pipe, "device", torch.device("cpu"))
     neg = (getattr(pipe, "sample_neg_prompt", "") + ", " + NEG_EXTRA).strip(", ")
     chunks = plan_chunks(n, chunk, overlap)
@@ -139,7 +151,7 @@ def inpaint(frames, masks, pipe=None, prompt=PROMPT, steps=25, guide=5.0, seed=0
             src_m = torch.from_numpy(msk)[None].to(device)
             with torch.no_grad():
                 out = pipe.generate(prompt, [src], [src_m], [None], size=(W, H), frame_num=F, sampling_steps=steps,
-                                    guide_scale=guide, n_prompt=neg, seed=seed + ci, offload_model=True)
+                                    guide_scale=guide, n_prompt=neg, seed=seed + ci, offload_model=offload)
             out = ((out.float().clamp(-1, 1) + 1) * 127.5).permute(1, 2, 3, 0).cpu().numpy()  # (F, H, W, 3)
             for j in range(k):
                 if s + j >= done_upto:
