@@ -26,7 +26,7 @@ PYTHON=python3.12 bash scripts/setup.sh     # 처음 설치라면 (GPU 단계는
 bash scripts/setup_gpu.sh                   # torch, SAM2, Depth Anything 3, Wan2.1 + 가중치 (약 21 GB)
 .venv/bin/python scripts/gpu_selfcheck.py   # 이 PC에서 세 모델이 도는지 확인 → selfcheck_report.txt
 .venv/bin/python scripts/gpu_selfcheck.py --video 내영상.mp4   # 내 영상으로 전체 파이프라인까지
-.venv/bin/python scripts/gpu_selfcheck.py --video examples/cc4d_10_16_spread.mp4 --hfov 100   # 저장소에 든 예시 영상 (examples/README.md)
+.venv/bin/python scripts/gpu_selfcheck.py --video examples/cc4d_22_8_pick_place.mp4 --hfov 100 --seconds 7   # 저장소에 든 예시 영상 (examples/README.md)
 ```
 
 - 설치가 끝나면 GUI가 GPU 방식을 **자동으로** 씁니다 (고급 설정 → 손 마스크 / 손 지우기 / 카메라 움직임에서 바꿀 수 있음).
@@ -105,9 +105,13 @@ k = 로봇 손 크기 ÷ 사람 손 크기(자동)이면 로봇 손이 화면에
 RB-Y1 + DG-5F-M을 URDF 그대로의 크기(바퀴가 바닥, 키 약 1.5 m)로 놓고, 계산한 관절값으로 전신을 움직여 보여줍니다.
 시점은 **오른쪽 어깨 뒤**(기본), **앞쪽 45°**, **옆** 중에서 고릅니다. 초록 표시는 영상 카메라 위치입니다.
 
-- **실제 높이** (`table_height`, 기본 0.85 m): 로봇 손끝이 그 높이의 작업대에서 일하도록 몸통 관절 torso_1·2·3을 a, −2a, a로 굽혀
-  상체를 수직 그대로 내립니다. 상체·팔·머리 카메라가 같이 움직이므로 화면 속 모습과 손끝 맞춤은 바뀌지 않습니다.
-  먼저 사람 손끝으로 어림하고, 풀린 동작의 로봇 손끝(손마다 가장 낮은 손끝의 하위 10 %)으로 다시 맞춥니다. 비우면 선 자세입니다.
+- **실제 높이** (`table_height`, 기본 0.85 m)와 **로봇 자세** (`posture`):
+  - **선 자세** (기본, `stand`): 다리는 곧게 두고 허리(torso_3)만 숙이며, 머리(head_1)는 같은 각도만큼 들어 머리 카메라 방향을 지킵니다.
+    머리 카메라는 65° 아래를 보고, 손을 카메라 광선을 따라 옮겨(화면 위치는 그대로) 손끝 작업 높이를 작업대에 맞춥니다.
+    허리 각도는 `auto`면 손이 머리 카메라에서 0.5 m 안, 로봇 앞 0.4 m 이상에 오는 가장 작은 각도입니다 (`stand_lean_deg`로 직접 지정 가능).
+    고정 카메라는 숙이지 않고 카메라를 위아래로 옮깁니다.
+  - **다리 굽히기** (`squat`): 몸통 관절 torso_1·2·3을 a, −2a, a로 굽혀 상체를 수직 그대로 내립니다 (이전 기본값).
+  - 작업대 높이를 비우면 손이 있는 높이 그대로 둡니다.
 - **관절 속도 한계** (기본 켜짐): URDF `<limit velocity>`를 넘지 않게 궤적을 앞뒤로 제한하고 손끝을 그 안에서 다시 맞춥니다.
   손 추적이 시작·끝나는 순간 팔이 16~22 rad/s로 튀던 것이 없어지고, 대신 손끝 오차가 6~8 mm에서 14~16 mm로 늘었습니다.
 - **물리 점검** (로그, 화면 글씨, `summary.json`의 `physical_check`): 자기 충돌(팔·손이 몸통이나 반대쪽 팔·손에 5 mm 넘게 파고듦, 해당 링크를 빨갛게 표시),

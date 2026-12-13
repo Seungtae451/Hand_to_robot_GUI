@@ -282,6 +282,17 @@ def head_angles(R_home, R_t):
     return float(dy), float(p1 - p0)
 
 
+def _ranges(ids, fps):
+    """Frame ids -> [[start s, end s], ...] of consecutive runs, for the report."""
+    out = []
+    for i in ids:
+        if out and i == out[-1][1] + 1:
+            out[-1][1] = i
+        else:
+            out.append([i, i])
+    return [[round(a / fps, 2), round((b + 1) / fps, 2)] for a, b in out]
+
+
 def label(img, lines, color=(30, 30, 30)):
     """Draw text lines in the top-left corner (Korean font if the system has one)."""
     from PIL import Image, ImageDraw, ImageFont
@@ -337,18 +348,20 @@ def run(job, spec, z, frames, posture=None, view="back", progress=None, log=prin
         head = "head_0" in sv.qadr and job is not None and job.cfg.get("camera_preset") == "head"
         sims, sbs = [], []
         coll_frames, below_frames, worst_below = 0, 0, 0.0
-        pairs = {}
+        pairs, coll_ids = {}, []
         for i in range(n):
             nm, qq = list(names), list(q[i])
             if head:
                 dy, dp = head_angles(T0[:3, :3], (T0 @ traj[i])[:3, :3])
                 nm += ["head_0", "head_1"]
-                qq += [dy, dp]
+                hj = (posture or {}).get("joints", {})  # standing lean pitches the head back: keep that as zero
+                qq += [dy + hj.get("head_0", 0.0), dp + hj.get("head_1", 0.0)]
             sv.set(nm, qq)
             sv.set_video_cam(T0 @ traj[i])
             bad = sv.collisions()
             if bad:
                 coll_frames += 1
+                coll_ids.append(i)
                 for p in bad:
                     pairs[p] = pairs.get(p, 0) + 1
             low = 0.0
@@ -383,6 +396,7 @@ def run(job, spec, z, frames, posture=None, view="back", progress=None, log=prin
             "frames": n,
             "table_top_m": None if top is None else round(float(top), 3),
             "self_collision_frames": coll_frames,
+            "self_collision_ranges_s": _ranges(coll_ids, fps),
             "self_collision_pairs": {f"{a} - {b}": k for (a, b), k in sorted(pairs.items(), key=lambda x: -x[1])[:8]},
             "fingertips_below_table_frames": below_frames,
             "fingertips_below_table_max_cm": round(worst_below * 100, 1),

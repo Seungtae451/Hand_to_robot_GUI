@@ -46,8 +46,11 @@ DEFAULTS = {
     "occlusion": "auto",        # auto | depth | off: hide robot parts that are behind objects (DA3 depth, GPU)      # joint-space smoothing window (s) before the final fingertip pass; 0 = off     # refine arm + fingers together so fingertips and thumb pinches match the human
     "speed_limit": True,        # keep every joint under its URDF velocity limit (the robot cannot move faster)
     "sim_view": "back",         # back | front | side: camera of the whole-robot simulation panel
-    "table_height": 0.85,       # real height (m) of the surface the hands work on; the robot bends its torso so its
-                                # hands reach it at true scale. None = keep the robot standing
+    "table_height": 0.85,       # real height (m) of the surface the hands work on (None = wherever the hands are)
+    "posture": "stand",         # stand: legs straight, the hands are moved along their camera rays down to the table
+                                # squat: the robot bends its legs (torso_1/2/3) so its hands reach the table
+    "stand_lean_deg": "auto",   # stand: forward lean at the hip (torso_3), head pitched back to keep the camera view;
+                                # auto = the smallest lean that brings the hands within RAY_MAX_DIST of the head camera
     "ray_scale": "auto",        # push the hands k times farther along their camera rays (pixels unchanged):
                                 # auto = robot hand / human hand for the head camera, 1 otherwise; or a number
 }
@@ -323,8 +326,8 @@ def _rescale_hands(job, rm, P_cam, valid):
             job.log(f"{s}: 손 길이 {L * 100:.1f} cm (MediaPipe 평균 손) → {float(c['hand_length_cm']):.1f} cm, 거리 ×{f:.2f}")
     k = c["ray_scale"]
     if k in (None, "", "auto"):
-        if c["camera_preset"] != "head":
-            return
+        if c["camera_preset"] != "head" or _standing(c):
+            return  # standing at a table: the distance comes from the table height (_stand_scale)
         rt = Retargeter(rm)
         robot = np.mean([rt.sides[s].size for s in sides])
         human = float(np.median(np.concatenate(
@@ -373,11 +376,16 @@ def st_retarget(job):
             z = P_cam[s][v, 0, 2]
             job.log(f"{s}: 손목 거리 {np.median(z):.2f} m (범위 {z.min():.2f}~{z.max():.2f})")
     _rescale_hands(job, rm, P_cam, valid)
-    T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=c["camera_pitch"])
-    if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
-        pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
-        T0 = C.center_on_hands(T0, pts)
-    T0 = _fit_height(job, rm, T0, P_cam, valid, traj)
+    if _standing(c):
+        T0, k = _stand_place(job, rm, P_cam, valid, traj)
+        for s in P_cam:
+            P_cam[s] *= k
+    else:
+        T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=c["camera_pitch"])
+        if c["auto_place"] and c["camera_preset"] != "head" and c["camera_pos"] is None:
+            pts = np.concatenate([P_cam[s][valid[s], 0] for s in P_cam if valid[s].any()] or [np.zeros((0, 3))])
+            T0 = C.center_on_hands(T0, pts)
+        T0 = _fit_height(job, rm, T0, P_cam, valid, traj)
     if c["auto_place"]:
         fixed_z = c.get("table_height") not in (None, "", "none")  # height already set by the table
         search = (0.06, 0.06, 0.06) if c["camera_preset"] == "head" else (0.15, 0.15, 0.0 if fixed_z else 0.15)
@@ -411,6 +419,108 @@ def st_retarget(job):
                         **{f"err_{s}_{k}": v for s, e in res["err"].items() for k, v in e.items()},
                         **{f"valid_{s}": v for s, v in valid.items()},
                         **{f"pcam_{s}": P_cam[s].astype(np.float32) for s in P_cam})
+
+
+def _standing(c):
+    return (c.get("posture") or "stand") == "stand" and c.get("table_height") not in (None, "", "none")
+
+
+STAND_PITCH = 65.0   # head camera pitch (deg down) when standing at a table: people look steeply down at their hands
+MAX_LEAN = 60.0
+STAND_FRONT = 0.40   # auto lean: the hands' median position at least this far in front of the robot base (m)
+
+
+def _stand_pose(job, rm, lean):
+    """Standing posture: put the hip lean into the robot's home pose before the head camera is placed."""
+    from . import posture as PO
+
+    joints = PO.lean_joints(lean)
+    rm.spec.home = {k: v for k, v in rm.spec.home.items() if k not in ("torso_3", "head_1")}
+    PO.apply(rm.spec, {"joints": joints})
+    rm.reset()
+    (job.work / "posture.json").write_text(json.dumps({
+        "mode": "stand", "joints": joints, "lean_deg": float(lean), "squat": 0.0,
+        "squat_deg": 0.0, "drop": 0.0, "table_height": float(job.cfg["table_height"])}))
+
+
+def _stand_place(job, rm, P_cam, valid, traj):
+    """Standing robot at a table of known height. Head camera: for a hip lean, place the head camera, then move
+    the hands along their camera rays (the picture stays the same) until their working level is at table_height.
+    With lean auto, the smallest lean whose hands end within RAY_MAX_DIST of the camera (so the arms reach) and at
+    least STAND_FRONT in front of the robot (so the arms do not fold into the torso).
+    Fixed cameras: no lean, the camera is moved up or down instead. Returns (camera pose, hand scale k)."""
+    from . import camera as C
+    from . import posture as PO
+    from .retarget import world_points
+
+    c = job.cfg
+    th = float(c["table_height"])
+    sides = [s for s in P_cam if valid[s].any()]
+    head = c["camera_preset"] == "head"
+    pitch = c["camera_pitch"] if c["camera_pitch"] is not None else (STAND_PITCH if head else None)
+
+    def place(lean):
+        _stand_pose(job, rm, lean)
+        T0 = C.initial_pose(rm, c["camera_preset"], pos=c["camera_pos"], yaw=c["camera_yaw"], pitch=pitch)
+        if c["auto_place"] and not head and c["camera_pos"] is None:
+            pts = np.concatenate([P_cam[s][valid[s], 0] for s in sides] or [np.zeros((0, 3))])
+            T0 = C.center_on_hands(T0, pts)
+        return T0
+
+    def hz(T0, k):
+        return PO.work_height({s: world_points(T0, traj, P_cam[s] * k) for s in P_cam}, valid)
+
+    def scale(T0):
+        if c.get("ray_scale") not in (None, "", "auto"):
+            return 1.0  # already applied by _rescale_hands
+        lo, hi = 0.2, 6.0
+        if hz(T0, hi) > th:
+            return hi
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if hz(T0, mid) > th else (lo, mid)
+        return (lo + hi) / 2
+
+    def dist(k):
+        return float(np.median(np.concatenate([P_cam[s][valid[s], 0, 2] for s in sides]))) * k
+
+    def reach_ok(lean):
+        """Hands within RAY_MAX_DIST of the head camera and at least STAND_FRONT in front of the robot (not
+        inside its torso)."""
+        T0 = place(lean)
+        k = scale(T0)
+        front = float(np.median(np.concatenate(
+            [world_points(T0, traj, P_cam[s] * k)[valid[s], 0, 0] for s in sides])))
+        return dist(k) <= RAY_MAX_DIST and front >= STAND_FRONT
+
+    if not sides:
+        return place(0.0), 1.0
+    if not head:
+        T0 = place(0.0)
+        T0 = T0.copy()
+        T0[2, 3] += th - hz(T0, 1.0)
+        job.log(f"실제 높이: 로봇은 선 자세, 카메라를 옮겨 손이 작업대 {th:.2f} m에서 일하게 함")
+        return T0, 1.0
+    lean = c.get("stand_lean_deg")
+    if lean in (None, "", "auto"):
+        lo, hi = 0.0, MAX_LEAN
+        if reach_ok(lo):
+            lean = lo
+        else:
+            if reach_ok(hi):
+                for _ in range(12):
+                    mid = (lo + hi) / 2
+                    lo, hi = (lo, mid) if reach_ok(mid) else (mid, hi)
+            lean = hi
+    lean = float(lean)
+    T0 = place(lean)
+    k = scale(T0)
+    job.log(f"실제 높이: 로봇은 선 자세 (허리 {lean:.0f}° 숙임, 머리 카메라 {pitch:.0f}° 아래), 손이 작업대 {th:.2f} m에 "
+            f"닿도록 손 거리를 머리 카메라에서 {dist(k):.2f} m로 옮김 (광선 스케일 ×{k:.2f})")
+    if not reach_ok(lean):
+        place(lean)
+        job.log(f"주의: 허리를 {MAX_LEAN:.0f}°까지 숙여도 손이 팔이 편한 위치에 오지 않습니다 (머리 카메라에서 {dist(k):.2f} m)")
+    return T0, k
 
 
 def _spec(job):
@@ -462,6 +572,13 @@ def _fit_height_final(job, rm, T0, q, names, valid):
 
     po = PO.load(job.work / "posture.json") or {}
     th = po.get("table_height")
+    if po.get("mode") == "stand":
+        hz = PO.robot_work_height(rm, names, q, valid)
+        if hz is not None:
+            po["work_height"] = hz
+            (job.work / "posture.json").write_text(json.dumps(po))
+            job.log(f"실제 높이: 선 자세에서 로봇 손끝 작업 높이 {hz:.2f} m (작업대 {th:.2f} m)")
+        return T0
     if th is None:
         hz = PO.robot_work_height(rm, names, q, valid)
         if hz is not None:
@@ -580,7 +697,8 @@ def st_sim(job):
     write_video(job.out / "sim.mp4", sims, m["fps"])
     write_video(job.out / "side_by_side.mp4", sbs, m["fps"])
     if po:
-        rep["posture"] = {"squat_deg": round(po.get("squat_deg", 0.0), 1), "head_drop_m": round(po.get("drop", 0.0), 3),
+        rep["posture"] = {"mode": po.get("mode", "squat"), "lean_deg": round(po.get("lean_deg", 0.0), 1),
+                          "squat_deg": round(po.get("squat_deg", 0.0), 1), "head_drop_m": round(po.get("drop", 0.0), 3),
                           "table_height_m": po.get("table_height")}
     job.log(f"작업대 높이 {rep['table_top_m']} m, 자기 충돌 {rep['self_collision_frames']}프레임, "
             f"손끝이 작업대 아래로 2 cm 넘게 {rep['fingertips_below_table_frames']}프레임 (최대 {rep['fingertips_below_table_max_cm']} cm), "
