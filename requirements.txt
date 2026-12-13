@@ -1,0 +1,17 @@
+# Hand to Robot GUI. Only permissive licences (MIT / Apache-2.0 / BSD), checked 2026-12-11. See THIRD_PARTY.md.
+# Versions are the ones tested. mediapipe is installed separately with --no-deps (setup.sh): its declared
+# dependencies opencv-contrib-python (bundles FFmpeg), certifi (MPL-2.0), sounddevice and matplotlib are not used.
+numpy==2.5.5
+scipy==1.18.1
+mujoco==4.1.0
+trimesh==5.2.4
+pycollada==0.9.3
+lxml==6.2.1
+pillow==13.0.0
+pyarrow==26.0.1
+pandas==3.1.2
+absl-py==2.5.1
+flatbuffers==25.12.19
+# FFmpeg through PyAV is the one licence exception (LGPL, used unmodified). See THIRD_PARTY.md about the GPL
+# codecs (x264/x265) inside the PyPI wheel; setup.sh prefers an LGPL-only wheel from wheels/ when present.
+av==19.0.2
