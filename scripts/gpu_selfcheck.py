@@ -28,6 +28,9 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 LINES = []
 
 
+ERRORS = []   # first failures, for the one-line summary code
+
+
 def out(msg=""):
     print(msg, flush=True)
     LINES.append(msg)
@@ -83,6 +86,7 @@ def timed(name, fn):
     except Exception as exc:  # noqa: BLE001
         r, ok = exc, False
         out(f"!!  {name}: {type(exc).__name__}: {exc}")
+        ERRORS.append(f"{name.split()[0]}:{type(exc).__name__}")
         out("    " + traceback.format_exc().strip().replace("\n", "\n    ")[-2500:])
     dt = time.time() - t
     mem = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0
@@ -181,7 +185,48 @@ def main():
     if a.video:
         results["pipeline"] = run_video(a.video, a.preset or "head", a.seconds, a.skip_vace, a.hfov)
     out("\nsummary: " + json.dumps(results))
-    return finish(0 if all(v for k, v in results.items() if isinstance(v, bool)) else 1)
+    code = summary_code(torch, cuda, results)
+    out("")
+    out("=" * 60)
+    out("요약 코드 (이 한 줄만 보내 주세요 / type just this line):")
+    out("  " + code)
+    out("=" * 60)
+    return finish(0 if all(bool(v) for k, v in results.items() if k in ("sam2", "vace", "da3", "pipeline")) else 1)
+
+
+def summary_code(torch, cuda, r):
+    """One short line the owner can type by hand from a company PC.
+
+    H2R G<gpu 0/1><GB> C<torch CUDA build> S<SAM2 IoU x100> V<VACE colour distance> D<DA3 main axis> P<pipeline s>
+    F<GPU stages that fell back to CPU> T<fingertip error mm> E<first error>
+    '-' = not run, '!' = failed."""
+    gb = ""
+    if cuda:
+        gb = f"{torch.cuda.get_device_properties(0).total_memory / 2 ** 30:.0f}"
+    parts = ["H2R", f"G{int(bool(cuda))}{gb}", f"C{torch.version.cuda or 'cpu'}"]
+    for key, tag, val in (("sam2", "S", lambda: f"{r['sam2_iou'] * 100:.0f}"),
+                          ("vace", "V", lambda: f"{r['vace_dist']:.0f}"),
+                          ("da3", "D", lambda: _axis(r["da3_t"]))):
+        parts.append(tag + ("-" if key not in r else "!" if not r[key] else val()))
+    p = r.get("pipeline")
+    if p is None:
+        parts.append("P-")
+    elif not p:
+        parts.append("P!")
+    else:
+        parts += [f"P{p['seconds']:.0f}", f"F{p['fallbacks']}"]
+        if p.get("tip_mm") is not None:
+            parts.append(f"T{p['tip_mm']:.0f}")
+    parts.append("E" + (ERRORS[0] if ERRORS else "-"))
+    return " ".join(parts)
+
+
+def _axis(t):
+    import numpy as np
+
+    t = np.asarray(t, float)
+    k = int(np.argmax(np.abs(t)))
+    return ("+" if t[k] >= 0 else "-") + "xyz"[k]
 
 
 def _has(mod):
@@ -212,9 +257,23 @@ def run_video(video, preset, seconds, skip_vace, hfov=None):
             out("    " + line)
     if p.returncode != 0:
         out("!!  pipeline failed:\n    " + (p.stderr or p.stdout)[-3000:].replace("\n", "\n    "))
+        st = {}
+        try:
+            st = json.loads((d / "status.json").read_text())
+        except (OSError, ValueError):
+            pass
+        ERRORS.append(f"pipe.{st.get('stage') or '?'}:{(st.get('error') or 'fail').split(':')[0]}")
         return False
-    out(f"ok  full pipeline {time.time() - t:.0f}s. Videos: {d.relative_to(ROOT)}/output/ (robot.mp4, preview_*.mp4)")
-    return True
+    out(f"ok  full pipeline {time.time() - t:.0f}s. Videos: {d.relative_to(ROOT)}/output/ (robot.mp4, side_by_side.mp4)")
+    fallbacks = sum(1 for line in log.splitlines() if " 대신 " in line)  # choose(): "<gpu> 대신 <cpu> 사용"
+    tip = None
+    try:
+        sm = json.loads((d / "output" / "summary.json").read_text())
+        v = [sm[k] for k in ("right_fingertip_world_err_mm", "left_fingertip_world_err_mm") if k in sm]
+        tip = sum(v) / len(v) if v else None
+    except (OSError, ValueError):
+        pass
+    return {"seconds": time.time() - t, "fallbacks": fallbacks, "tip_mm": tip}
 
 
 def finish(code):
