@@ -34,6 +34,10 @@ bash scripts/setup_gpu.sh                   # torch, SAM2, Depth Anything 3, Wan
 - torch는 Real_to_sim과 같은 GPU용 `2.7.0+cu128`로 고정해서 받습니다 (드라이버 570 이상). PyTorch 미러는 이 PC의 pip·uv 설정에서
   `pytorch`가 들어간 주소를 찾아 쓰고, 없으면 download.pytorch.org를 씁니다. 못 받으면 `TORCH_INDEX=<사내 PyTorch cu128 미러> bash scripts/setup_gpu.sh`.
   설치 끝에 CUDA 12.8 빌드가 맞는지 확인하고, CPU용이면 멈춥니다.
+- VACE는 영상 자체 해상도로 돌립니다 (모델 학습 해상도 480×832의 60~100 %, 360p 영상이면 656×368). 기본 20스텝.
+  40 GB 미만 GPU에서만 구간마다 모델을 CPU로 내립니다.
+- 머리 착용 영상의 초점거리는 기본으로 입력한 화각을 씁니다. DA3 추정은 광각(GoPro) 영상에서 길게 나오는 경향이 있어
+  (RTX 6000 시험: 손끝 오차 55 mm vs 입력 화각 18 mm) 고급 설정 **초점거리 출처**에서 고를 때만 씁니다.
 - 가중치 받기가 막힌 망이면 `HF_ENDPOINT=<미러>`를 쓰거나, 다른 PC에서 받아 `models/`에 같은 이름으로 넣습니다:
   `models/sam2/sam2.1_hiera_base_plus.pt`, `models/DA3-BASE/{config.json,model.safetensors}`,
   `models/Wan2.1-VACE-1.3B/{config.json,diffusion_pytorch_model.safetensors,models_t5_umt5-xxl-enc-bf16.pth,Wan2.1_VAE.pth,google/}`.

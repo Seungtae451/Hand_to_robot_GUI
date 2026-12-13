@@ -35,8 +35,9 @@ DEFAULTS = {
     "mask_method": "auto",      # auto | sam2 | keypoints
     "sam2_size": "base_plus",   # tiny | small | base_plus | large
     "inpaint": "auto",          # auto | vace | plate
-    "vace_steps": 25, "vace_prompt": "",
+    "vace_steps": 20, "vace_prompt": "",
     "camera_method": "auto",    # auto (DA3 for the head camera, fixed otherwise) | da3 | fixed
+    "fx_source": "input",       # input (GUI field of view / fx) | da3 (DA3's focal length estimate, head camera)
     "hand_length_cm": None,     # the person's wrist-to-middle-fingertip length; None = MediaPipe's average hand
     "contact_refine": True,
     "joint_smooth_s": 0.3,
@@ -272,8 +273,11 @@ def st_camera(job):
     # A focal length the user typed wins, and an implausible DA3 estimate (over 3x off the guess) is ignored.
     r_fx = r["K"][0, 0] / K[0, 0]
     K_use = r["K"]
-    if c["fx"]:
-        job.log(f"입력한 fx {K[0, 0]:.0f}px를 씁니다 (DA3 추정 {r['K'][0, 0]:.0f}px).")
+    if c["fx"] or c.get("fx_source", "input") != "da3":
+        # default: the field of view / fx given in the GUI. DA3 assumes a pinhole camera and tends to read a long
+        # focal length off wide-angle (GoPro-like) footage; on the owner's GPU self-check its fx pushed the hands
+        # out of reach (fingertips 55 mm vs 18 mm with the given 100 deg)
+        job.log(f"입력한 화각의 fx {K[0, 0]:.0f}px를 씁니다 (DA3 추정 {r['K'][0, 0]:.0f}px, 쓰려면 fx_source=da3).")
         r_fx, K_use = 1.0, K
     elif not 1 / 3 < r_fx < 3:
         job.log(f"!! DA3 초점거리 {r['K'][0, 0]:.0f}px가 화각 기준 {K[0, 0]:.0f}px와 너무 달라 쓰지 않습니다.")
@@ -328,8 +332,10 @@ def _rescale_hands(job, rm, P_cam, valid):
         k = robot / max(human, 1e-3)
         z0 = float(np.median(np.concatenate([P_cam[s][valid[s], 0, 2] for s in sides])))
         if k * z0 > RAY_MAX_DIST:  # keep the hands within what the robot arms can reach from the head camera
+            # also below 1: with a long focal length (e.g. DA3's estimate) the lifted hands can already be out of
+            # reach; moving them along their rays keeps the picture and brings them back to the arms
             job.log(f"광선 스케일 ×{k:.2f}이면 손이 {k * z0:.2f} m로 팔이 닿지 않아 {RAY_MAX_DIST:.2f} m까지로 줄입니다.")
-            k = max(1.0, RAY_MAX_DIST / max(z0, 1e-3))
+            k = RAY_MAX_DIST / max(z0, 1e-3)
     k = float(k)
     if abs(k - 1) < 1e-3:
         return
