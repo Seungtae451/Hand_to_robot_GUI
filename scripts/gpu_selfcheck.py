@@ -97,6 +97,8 @@ def main():
     ap.add_argument("--preset", default=None, choices=["front", "head", "behind"],
                     help="camera preset for --video (default: head, so DA3 runs)")
     ap.add_argument("--seconds", type=float, default=6.0, help="only use the first N seconds of --video")
+    ap.add_argument("--hfov", type=float, default=None, help="camera horizontal field of view in degrees "
+                    "(GoPro wide: about 100; default: the app's 70)")
     ap.add_argument("--skip-vace", action="store_true")
     a = ap.parse_args()
 
@@ -174,7 +176,7 @@ def main():
         results["da3"] = ok
 
     if a.video:
-        results["pipeline"] = run_video(a.video, a.preset or "head", a.seconds, a.skip_vace)
+        results["pipeline"] = run_video(a.video, a.preset or "head", a.seconds, a.skip_vace, a.hfov)
     out("\nsummary: " + json.dumps(results))
     return finish(0 if all(v for k, v in results.items() if isinstance(v, bool)) else 1)
 
@@ -185,7 +187,7 @@ def _has(mod):
     return importlib.util.find_spec(mod) is not None
 
 
-def run_video(video, preset, seconds, skip_vace):
+def run_video(video, preset, seconds, skip_vace, hfov=None):
     """Run the whole pipeline on the clip in runs/selfcheck_<time>, GPU methods forced."""
     d = ROOT / "runs" / f"selfcheck_{time.strftime('%m%d_%H%M%S')}"
     (d / "input").mkdir(parents=True)
@@ -194,6 +196,8 @@ def run_video(video, preset, seconds, skip_vace):
     cfg = {"name": d.name, "camera_preset": preset, "end": seconds, "mask_method": "sam2",
            "inpaint": "plate" if skip_vace else "vace", "camera_method": "da3" if preset == "head" else "fixed", "occlusion": "depth",
            "task": "self-check"}
+    if hfov:
+        cfg["hfov"] = hfov
     (d / "config.json").write_text(json.dumps(cfg, indent=1))
     out(f"\nfull pipeline on {src.name} (first {seconds:g}s, preset {preset}) -> {d.relative_to(ROOT)}")
     t = time.time()
