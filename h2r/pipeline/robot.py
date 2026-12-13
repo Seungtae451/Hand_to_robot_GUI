@@ -157,6 +157,8 @@ class RobotModel:
         urdf = convert(self.spec)
         s = mujoco.MjSpec.from_file(str(urdf))
         s.compiler.fusestatic = False
+        for msh in s.meshes:  # visual meshes only: thin parts (DG-5F-S base) have no volume, mass comes from the URDF
+            msh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
         # Light and camera. The camera intrinsics are set from the video (set_camera).
         s.worldbody.add_light(pos=[0, 0, 3], dir=[0, 0, -1], diffuse=[0.6, 0.6, 0.6], specular=[0.2, 0.2, 0.2])
         s.worldbody.add_light(pos=[2, 0, 2], dir=[-1, 0, -0.6], diffuse=[0.4, 0.4, 0.4], specular=[0.1, 0.1, 0.1])

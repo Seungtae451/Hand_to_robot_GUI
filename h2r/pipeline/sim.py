@@ -1,6 +1,6 @@
 """Third-person simulation view of the whole robot following the human, plus physical plausibility checks.
 
-The robot (RB-Y1 + DG-5F-M from the URDF, real size, base on the floor) is shown with the joint trajectory found by
+The robot (RB-Y1 + DG-5F-M or -S from the URDF, real size, base on the floor) is shown with the joint trajectory found by
 the retarget stage, from a fixed 3/4 front camera, on a floor with a table top at the height where the hands work.
 The video camera is drawn as a frustum so you can see where the human's view sits on the robot.
 
@@ -43,6 +43,22 @@ def _urdf_velocity_limits(urdf_path):
     return out
 
 
+def _flat_meshes(s, base):
+    """Names of meshes whose vertices all lie in one plane (MuJoCo cannot build their convex hull)."""
+    import trimesh
+
+    flat = set()
+    for msh in s.meshes:
+        f = base / s.compiler.meshdir / msh.file if s.compiler.meshdir else base / msh.file
+        try:
+            v = np.asarray(trimesh.load(str(f), process=False).vertices)
+        except Exception:  # noqa: BLE001
+            continue
+        if len(v) < 4 or np.linalg.svd(v - v.mean(0), compute_uv=False)[-1] < 1e-6 * max(1.0, len(v)) ** 0.5:
+            flat.add(msh.name)
+    return flat
+
+
 class SimView:
     def __init__(self, spec, width=SIM_W, height=SIM_H, view="back"):
         import mujoco
@@ -53,6 +69,8 @@ class SimView:
         self.vel_lim = _urdf_velocity_limits(spec.urdf)
         s = mujoco.MjSpec.from_file(str(urdf))
         s.compiler.fusestatic = False
+        for msh in s.meshes:  # visual meshes only: thin parts (DG-5F-S base) have no volume, mass comes from the URDF
+            msh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
         s.visual.global_.offwidth = max(width, 640)
         s.visual.global_.offheight = max(height, 480)
         s.visual.headlight.ambient = [0.4, 0.4, 0.4]
@@ -74,9 +92,13 @@ class SimView:
         s.worldbody.add_camera(name="view", pos=EYE.tolist())
         s.worldbody.add_camera(name="video_cam", pos=[2, 0, 1.2])
         # every robot geom takes part in the self-collision check (convex hulls of the visual meshes)
+        flat = _flat_meshes(s, urdf.parent)
         for g in s.geoms:
-            if g.name not in ("floor", "table"):
+            if g.name not in ("floor", "table") and g.meshname not in flat:
                 g.contype, g.conaffinity = 1, 1
+        for msh in s.meshes:  # a flat part (decal) has no convex hull: keep it visual only
+            if msh.name in flat:
+                msh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
         self.model = s.compile()
         self.data = mujoco.MjData(self.model)
         m = self.model
@@ -286,6 +308,7 @@ def run(job, spec, z, frames, posture=None, view="back", progress=None, log=prin
     z: retarget.npz contents; frames: the job's video frames (left panel). Returns (sim frames, side by side
     frames, report dict)."""
     names = [str(x) for x in z["names"]]
+    title = "RB-Y1 + DG-5F-S" if spec.id == "rby1_dg5fs" else "RB-Y1 + DG-5F-M"
     q = np.asarray(z["q"])
     n = min(len(q), len(frames))
     fps = float(job.meta()["fps"]) if job is not None else 30.0
@@ -351,7 +374,7 @@ def run(job, spec, z, frames, posture=None, view="back", progress=None, log=prin
                 st.append(("관절 한계 근처: " + ", ".join(a for a, k in zip(arm, near[i]) if k), (190, 110, 0)))
             if over[i].any():
                 st.append(("관절 속도 초과", (200, 30, 20)))
-            img = label(img, [(f"RB-Y1 + DG-5F-M  {i / fps:5.2f}s", None)] + st)
+            img = label(img, [(f"{title}  {i / fps:5.2f}s", None)] + st)
             sims.append(img)
             sbs.append(side_by_side(frames[i], img))
             if progress and (i % 10 == 0 or i == n - 1):

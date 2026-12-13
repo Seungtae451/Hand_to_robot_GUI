@@ -1,7 +1,7 @@
 # 로봇 모델 (URDF)
 
 [Real_to_sim](https://github.com/Seungtae451/Real_to_sim) 저장소의 `robots/`에서 복사했습니다 (2026-12-11, commit aedf288).
-이 GUI는 `rby1_dg5f/`만 씁니다. RB-Y1 URDF는 v1.2만 남기고 v1.0·v1.1 파일은 뺐습니다 (메시는 그대로).
+이 GUI는 `rby1_dg5f/`(기본)와 `rby1_dg5fs/`를 씁니다. RB-Y1 URDF는 v1.2만 남기고 v1.0·v1.1 파일은 뺐습니다 (메시는 그대로).
 `robot.json`의 `spec`은 Real_to_sim(Isaac Sim)용이고, 이 GUI는 그중 `arms`(팔 조인트, 손 조인트 패턴)와 `home`만 읽습니다.
 
 | 폴더 | 내용 | 출처 / 라이선스 |
@@ -9,6 +9,8 @@
 | `rby1/` | **Rainbow Robotics RB-Y1** (model A, 바퀴형) 기본 그리퍼. `model_v1.2.urdf` + 메시 | [rby1-sdk `models/rby1a/urdf`](https://github.com/RainbowRobotics/rby1-sdk/tree/dc2b2c35cfc41f9dc0a2793540e94ec25566e8a1/models/rby1a/urdf), Apache-2.0 (`LICENSE`, `NOTICE`) |
 | `dg5f/` | **Tesollo DG-5F-M** 오른손 `dg5f_right.urdf`, 왼손 `dg5f_left.urdf` + 메시 (메시 경로만 `package://` → 상대 경로로 바꿈) | [dg5f_ros2 `dg5f_description`](https://github.com/tesollodelto/dg5f_ros2/tree/0cb45ae9474caa92410dfa820346da8ffbae8405/dg5f_description), BSD-3-Clause (`LICENSE`) |
 | `rby1_dg5f/` | **RB-Y1 + DG-5F-M**: RB-Y1 v1.2의 양쪽 그리퍼를 떼고 DG-5F-M 오른손/왼손을 단 버전 `rby1_dg5f.urdf` | 위 두 모델로 `tools/make_rby1_dg5f.py`가 생성 |
+| `dg5fs/` | **Tesollo DG-5F-S** (작은 손) 오른손 `dg5fs_right.urdf`, 왼손 `dg5fs_left.urdf` + 메시. 링크·조인트 이름 앞에 `rl_dg_`/`ll_dg_`·`rj_dg_`/`lj_dg_`를 붙이고 손바닥 기준 `*_dg_palm` 링크를 더함 | [dg5f_s_ros2 `dg5f_s_description`](https://github.com/tesollodelto/dg5f_s_ros2/tree/14cef3b34c71209c123845560c34e4d527286a23/dg5f_s_description), BSD-3-Clause (`LICENSE`). `tools/import_dg5fs.py`로 변환 |
+| `rby1_dg5fs/` | **RB-Y1 + DG-5F-S**: 같은 방법으로 DG-5F-S를 단 버전 `rby1_dg5fs.urdf` | `tools/make_rby1_dg5f.py --hand DG-5F-S --suffix _dg5fs`로 생성 |
 
 ![RB-Y1 기본 / DG-5F-M 교체](../docs/robots_rby1.png)
 
@@ -29,6 +31,15 @@ python3 robots/tools/make_rby1_dg5f.py --base robots/rby1/model_v1.1.urdf
 ```
 
 다시 만든 뒤 `git add robots/rby1_dg5f/rby1_dg5f.urdf`로 올리면 됩니다.
+
+DG-5F-S 버전 다시 만들기 (손목→중지 끝 19.8 cm, M은 27.4 cm, 사람 약 18 cm):
+
+```bash
+git clone https://github.com/tesollodelto/dg5f_s_ros2 /tmp/dg5fs   # commit 14cef3b
+python3 robots/tools/import_dg5fs.py /tmp/dg5fs
+python3 robots/tools/make_rby1_dg5f.py --right robots/dg5fs/dg5fs_right.urdf --left robots/dg5fs/dg5fs_left.urdf \
+    --out robots/rby1_dg5fs/rby1_dg5fs.urdf --hand DG-5F-S --suffix _dg5fs
+```
 
 ## `robot.json`
 
