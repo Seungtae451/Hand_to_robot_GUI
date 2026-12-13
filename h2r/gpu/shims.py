@@ -173,6 +173,11 @@ def install():
     """Install stubs for the modules listed here that are not installed. Safe to call many times."""
     if not any(isinstance(f, _StubFinder) for f in sys.meta_path):
         sys.meta_path.insert(0, _StubFinder())
+    # stubs made elsewhere (hands.py) without a spec: importlib.util.find_spec(name) raises ValueError on them
+    for name, mod in list(sys.modules.items()):
+        if mod is not None and getattr(mod, "__spec__", 0) is None and getattr(mod, "__file__", None) is None \
+                and name != "__main__":
+            mod.__spec__ = importlib.util.spec_from_loader(name, loader=None)
     cv2 = sys.modules.get("cv2")
     if cv2 is not None and getattr(cv2, "__file__", None) is None:   # a stub (e.g. from hands.py): complete it
         for k, v in _cv2_attrs().items():
