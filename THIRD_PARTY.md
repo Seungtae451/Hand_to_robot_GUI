@@ -76,4 +76,5 @@ Copied from the Real_to_sim repository.
 | File | Source | License |
 |---|---|---|
 | `cc4d_10_16_spread.mp4`, `cc4d_10_16_pinch.mp4` | CaptainCook4D recording 10_16 (GoPro 360p), 10 s cuts re-encoded to AV1 | Apache-2.0, https://github.com/CaptainCook4D/downloader |
-| `cc4d_22_8_pick_place.mp4` | CaptainCook4D recording 22_8 (GoPro 360p), 447-454 s cut re-encoded to AV1 | Apache-2.0, https://github.com/CaptainCook4D/downloader |
+| `hocap_pick_place.mp4` | HO-Cap dataset (Wang et al., IRVL UT Dallas), subject_1/20231025_165502 HoloLens colour frames 0-134, resized to 640x360 and encoded to AV1. Data only; the GPL-3.0 HO-Cap toolkit is not used | CC BY 4.0, https://irvlutd.github.io/HOCap |
+| `cc4d_4_43_pick_place.mp4` | CaptainCook4D recording 4_43 (GoPro 360p), 145.4-150.6 s cut re-encoded to AV1 | Apache-2.0, https://github.com/CaptainCook4D/downloader |
