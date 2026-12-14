@@ -88,7 +88,29 @@ def detect(frames, fps, mirrored=False, min_conf=0.3, enhance_contrast=True, pro
             if progress and (i % 10 == 0 or i == n - 1):
                 progress((i + 1) / n)
     _assign(dets, out, w)
+    _merge_ghost_side(out)
     return out
+
+
+def _merge_ghost_side(out, frac=0.15, min_frames=15):
+    """One-handed videos: MediaPipe now and then calls the only hand the other side for a few frames, which made
+    the robot's unused arm jump in. A side seen in fewer than `min_frames` frames and fewer than `frac` of the
+    other side's frames is a ghost: its frames go to the main side where that side has no detection, and are
+    dropped otherwise. Returns the ghost side or None."""
+    n = {s: int(out[s]["valid"].sum()) for s in out}
+    main = max(n, key=n.get)
+    ghost = "left" if main == "right" else "right"
+    if n[ghost] == 0 or n[ghost] >= min_frames or n[ghost] >= frac * n[main]:
+        return None
+    g, m = out[ghost], out[main]
+    move = g["valid"] & ~m["valid"]
+    for k in ("px", "world", "score"):
+        m[k][move] = g[k][move]
+    m["valid"][move] = True
+    for k in ("px", "world", "score"):
+        g[k][:] = 0
+    g["valid"][:] = False
+    return ghost
 
 
 def _assign(dets, out, width, look=10):
